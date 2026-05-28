@@ -148,12 +148,15 @@ git clone -q git@github.com:"$github_user"/"$repo_name"
     fi
     tmpf=$(mktemp "$f.tmp-XXXXXXX")
     cp "$f" "$tmpf"
+    major=${vsn%%.*}
     # the [^_] is there so we do not change lines like
     #     {rebar3_gpb_plugin, "1.10.0"}
     # but only lines like these:
     #     {'gpb', "3.26.4"}
     #     [{<<"gpb">>,{pkg,<<"gpb">>,<<"3.26.4">>},0}].
+    # The 2nd sed expression  is to handle major version upgrades
     sed -e 's/^\(.*[^_]gpb.*\)[0-9]\+\.[0-9]\+\.[0-9]\+/\1'"$vsn"'/' \
+	-e 's/^\(.*[^_]gpb.*~>.*\)[0-9]\+\.0/\1'"$major"'.0/' \
 	< "$tmpf" \
 	> "$f"
     rm "$tmpf"
