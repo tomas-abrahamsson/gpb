@@ -95,7 +95,9 @@ Mapping of protocol buffer datatypes to Erlang
 <!-- - - - - - - - - - - - - - - - - - - - - - - - - - - - -->
 <tr><td>map<_,_></td>
     <td>An unordered list of 2-tuples, <tt>[{Key,Value}]</tt><br/>
-        or  a map(), if the maps (-maps) option is specified</td></tr>
+        or a map(), if the on of the maps (-maps) or
+        {mapfield_format,maps} (-mapfields-as-maps) options
+        is specified</td></tr>
 </tbody></table>
 
 

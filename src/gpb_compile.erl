@@ -63,7 +63,9 @@
 %%% <!-- - - - - - - - - - - - - - - - - - - - - - - - - - - - -->
 %%% <tr><td>string</td>
 %%%     <td>unicode string, thus list of integers<br/>
-%%%         or binary() if the strings_as_binaries (-strbin) option is
+%%%         or binary() if the
+%%%         <a href="#option-strings_as_binaries">strings_as_binaries</a>
+%%%         (<a href="#cmdline-option-strbin">-strbin</a>) option is
 %%%         specified<br/>
 %%%         When encoding, iolists, too, are accepted</td></tr>
 %%% <!-- - - - - - - - - - - - - - - - - - - - - - - - - - - - -->
@@ -73,12 +75,20 @@
 %%% <!-- - - - - - - - - - - - - - - - - - - - - - - - - - - - -->
 %%% <tr><td>oneof</td>
 %%%     <td><tt>{ChosenFieldName, Value}</tt><br/>
-%%%         or <tt>ChosenFieldName => Value</tt> if the {maps_oneof,flat}
-%%%         (-maps_oneof flat) option is specified</td></tr>
+%%%         or <tt>ChosenFieldName => Value</tt> if the
+%%%         <a href="#option-maps_oneof">{maps_oneof,flat}</a>
+%%%         (<a href="#cmdline-option-maps_oneof">-maps_oneof flat</a>)
+%%%         option is specified</td></tr>
 %%% <!-- - - - - - - - - - - - - - - - - - - - - - - - - - - - -->
 %%% <tr><td><![CDATA[map<_,_>]]></td>
 %%%     <td>An unordered list of 2-tuples, <tt>[{Key,Value}]</tt><br/>
-%%%         or  a map(), if the maps (-maps) option is specified</td></tr>
+%%%         or a map(), if one of the
+%%%         <a href="#option-maps">maps</a>
+%%%         (<a href="#cmdline-option-maps">-maps</a>) or
+%%%         <a href="#option-mapfield_format">{mapfield_format,maps}</a>
+%%%         (<a href="#cmdline-option-mapfields-as-maps"
+%%%                                 >-mapfields-as-maps</a>) options
+%%%         is specified</td></tr>
 %%% </tbody></table>
 %%%
 %%% Repeated fields are represented as lists.
