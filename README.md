@@ -73,8 +73,10 @@ Mapping of protocol buffer datatypes to Erlang
         unknown enums decode to integer()</td></tr>
 <!-- - - - - - - - - - - - - - - - - - - - - - - - - - - - -->
 <tr><td>message</td>
-    <td>record (thus tuple())<br/>
-        or map() if the maps (-maps) option is specified</td></tr>
+    <td>record (tuple())<br/>
+        or map() if the maps (-maps) option is specified<br/>
+        or native record() if the {msg_format, native_records}
+           (-native-records) option is specified</td></tr>
 <!-- - - - - - - - - - - - - - - - - - - - - - - - - - - - -->
 <tr><td>string</td>
     <td>unicode string, thus list of integers<br/>

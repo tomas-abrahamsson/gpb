@@ -51,7 +51,15 @@
 %%% <!-- - - - - - - - - - - - - - - - - - - - - - - - - - - - -->
 %%% <tr><td>message</td>
 %%%     <td>record (thus tuple())<br/>
-%%%         or map() if the maps (-maps) option is specified</td></tr>
+%%%         or map() if the
+%%%            <a href="#option-maps">maps</a>
+%%%            (<a href="#cmdline-option-maps">-maps</a>) option
+%%%            is specified<br/>
+%%%         or native record() if the
+%%%            <a href="#option-msg_format">{msg_format,native_records}</a>
+%%%            (<a href="#cmdline-option-native-records"
+%%%                                    >-native-records</a>) option
+%%%            is specified</td></tr>
 %%% <!-- - - - - - - - - - - - - - - - - - - - - - - - - - - - -->
 %%% <tr><td>string</td>
 %%%     <td>unicode string, thus list of integers<br/>
@@ -665,7 +673,7 @@ file(File) ->
 %% <a href="#cmdline-option-maps">-maps</a>,
 %% <a href="#cmdline-option-msgs-as-maps">-msgs-as-maps</a>,
 %% <a href="#cmdline-option-mapfields-as-maps">-mapfields-as-maps</a>.
-%% <a href="#cmdline-option-native-records">-native-record</a>,
+%% <a href="#cmdline-option-native-records">-native-records</a>,
 %%
 %% <h4><a id="option-maps"/>
 %%     <a id="option-msgs_as_maps"/>
@@ -2595,7 +2603,7 @@ c() ->
 %%       Note: Support for native records is <em>EXPERIMENTAL</em> and
 %%       details may change.<br/>
 %%       Corresponding Erlang-level options:
-%%       <a href="#option-msg-format">`{msg_format,native_records}'</a></dd>
+%%       <a href="#option-msg_format">`{msg_format,native_records}'</a></dd>
 %%   <dt><a id="cmdline-option-native-records-unset-value"/>
 %%       `-native-records-unset-value Value'</dt>
 %%     <dd>Value to use to indicate that a field is not set.
