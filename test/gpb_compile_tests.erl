@@ -3609,7 +3609,6 @@ nif_code_test_() ->
        ?nif_if_supported(nif_encode_decode),
        ?nif_if_supported(nif_encode_decode_oneof),
        ?nif_if_supported(nif_encode_decode_mapfields),
-       ?nif_if_supported(nif_encode_decode_mapfields),
        ?nif_if_supported(nif_encode_decode_proto3),
        ?nif_if_supported(nif_with_cxx_keywords),
        ?nif_if_supported(nif_enum_in_msg),
