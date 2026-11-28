@@ -213,15 +213,17 @@ format_msg_merger(MsgName, MsgDef, AnRes, Opts) ->
           '<merge-it>',
           gpb_lib:do_exprs(
             fun(Elem, Var) ->
-                    render_omissible_merger(Elem, Var, TrUserDataVar, Opts)
+                    render_omissible_merger(Elem, Var,
+                                            TrUserDataVar, AnRes, Opts)
             end,
             render_field_mergers(MsgName, MandatoryMergings,
-                                 TrUserDataVar, Opts),
+                                 TrUserDataVar, AnRes, Opts),
             OptMergings)),
         replace_tree('TrUserData', TrUserDataVar), % needed by some field mergers
         replace_tree('MaybeTrUserData',
                      case gpb_lib:any_field_is_sub_msg(MsgDef)
                          orelse gpb_lib:any_field_is_repeated(MsgDef)
+                         orelse gpb_lib:any_field_is_defaulty(MsgDef)
                          orelse gpb_gen_translators:exists_tr_for_msg(
                                   MsgName, merge, AnRes) of
                          true  -> TrUserDataVar;
@@ -303,6 +305,11 @@ format_field_merge_expr(#?gpb_field{name=FName, occurrence=Occur}=Field,
             {required, {PF, NF}};
         overwrite ->
             {overwrite, {PF, NF}};
+        cond_overwrite ->
+            Tr = gpb_gen_translators:mk_find_tr_fn_elem(MsgName, Field, false,
+                                                        AnRes),
+            #?gpb_field{type=Type}=Field,
+            {{cond_overwrite, Type}, {PF, NF}, Tr};
         seqadd ->
             ElemPath = [MsgName, FName],
             Append = gpb_gen_translators:find_translation(
@@ -354,6 +361,8 @@ reshape_cases_for_maps_find(Merges, PMsg, NMsg) ->
     [{FName, case Merge of
                  {overwrite, {_, _}} ->
                      {overwrite, {PMsg, NMsg}};
+                 {{cond_overwrite, Type}, {_, _}, Tr} ->
+                     {{cond_overwrite, Type}, {PMsg, NMsg}, Tr};
                  {overwrite_drop, {{_, _}, Keys}} ->
                      {overwrite_drop, {{PMsg, NMsg}, Keys}};
                  {cond_merge, {{_, _}, Tr, MergeFn}} ->
@@ -367,28 +376,50 @@ reshape_cases_for_maps_find(Merges, PMsg, NMsg) ->
              end}
      || {FName, Merge} <- Merges].
 
-render_field_mergers(MsgName, Mergings, TrUserDataVar, Opts) ->
-    Fields = [{FName, render_field_merger(Merge, TrUserDataVar)}
+%% Render mergers for fields that are always present.
+%% For example when generating for records, control land here.
+%% For maps for example, proto2 required fields and map<_,_> fields, land here.
+render_field_mergers(MsgName, Mergings, TrUserDataVar, AnRes, Opts) ->
+    Fields = [{FName, render_field_merger(Merge, TrUserDataVar, AnRes)}
               || {FName, Merge} <- Mergings],
     gpb_lib:mapping_create(MsgName, Fields, Opts).
 
-render_field_merger({required, {none, NF}}, _TrUserDataVar) ->
+render_field_merger({required, {none, NF}}, _TrUserDataVar, _AnRes) ->
     NF;
-render_field_merger({overwrite, {PF, NF}}, _TrUserDataVar) ->
+render_field_merger({overwrite, {PF, NF}}, _TrUserDataVar, _AnRes) ->
     ?expr(if 'NF' =:= undefined -> 'PF';
              true               -> 'NF'
           end,
           [replace_tree('PF', PF),
            replace_tree('NF', NF)]);
-render_field_merger({expr, Expr}, _TrUserDataVar) ->
+render_field_merger({{cond_overwrite, Type}, {PF, NF}, Tr}, TrUserDataVar,
+                    AnRes) ->
+    NF@E = append_to_var(NF, "@E"),
+    ?expr(if 'NF' =:= undefined -> 'PF';
+             true ->
+                  'NF@E' = 'EncoderFn'('NF', 'TrUserData'),
+                  case '<is-type-default(NF@E)>' of
+                      true -> 'PF';
+                      false -> 'NF'
+                  end
+          end,
+          type_default_tester_transforms(Type, AnRes) ++
+              [replace_term('EncoderFn', Tr(encode)),
+               replace_tree('TrUserData', TrUserDataVar),
+               replace_tree('PF', PF),
+               replace_tree('NF', NF),
+               replace_tree('NF@E', NF@E)]);
+render_field_merger({expr, Expr}, _TrUserDataVar, _AnRes) ->
     Expr;
-render_field_merger({uncond_merge, {{PF, NF}, Tr, MergeFn}}, TrUserDataVar) ->
+render_field_merger({uncond_merge, {{PF, NF}, Tr, MergeFn}}, TrUserDataVar,
+                    _AnRes) ->
     ?expr('merge'('PF', 'NF', 'TrUserData'),
           [replace_tree('PF', PF),
            replace_tree('NF', NF),
            replace_term('merge', Tr(merge, MergeFn)),
            replace_tree('TrUserData', TrUserDataVar)]);
-render_field_merger({cond_merge, {{PF, NF}, Tr, MergeFn}}, TrUserDataVar) ->
+render_field_merger({cond_merge, {{PF, NF}, Tr, MergeFn}}, TrUserDataVar,
+                    _AnRes) ->
     ?expr(if 'PF' /= undefined, 'NF' /= undefined -> 'merge'('PF', 'NF',
                                                              'TrUserData');
              'PF' == undefined -> 'NF';
@@ -398,7 +429,7 @@ render_field_merger({cond_merge, {{PF, NF}, Tr, MergeFn}}, TrUserDataVar) ->
            replace_tree('NF', NF),
            replace_term('merge', Tr(merge, MergeFn)),
            replace_tree('TrUserData', TrUserDataVar)]);
-render_field_merger({oneof, {{PF, NF}, OFMerges}}, TrUserDataVar) ->
+render_field_merger({oneof, {{PF, NF}, OFMerges}}, TrUserDataVar, _AnRes) ->
     Transforms = [replace_tree('PF', PF),
                   replace_tree('NF', NF),
                   replace_tree('OPF', gpb_lib:prefix_var("O", PF)),
@@ -419,8 +450,11 @@ render_field_merger({oneof, {{PF, NF}, OFMerges}}, TrUserDataVar) ->
               || {OFName, Tr, OFMergeFn} <- OFMerges])
            | Transforms]).
 
+%% Render mergers for fields that may be absent.
+%% For example when generating for maps with maps_unset_optional=omitted,
+%% control land here.
 render_omissible_merger({FName, {overwrite, {PMsg, NMsg}}}, Var,
-                        TrUserDataVar, Opts) ->
+                        TrUserDataVar, _AnRes, Opts) ->
     ?expr(case {'PMsg', 'NMsg'} of
               {_, '#{fname := NF}'} -> 'Var#{fname=>NF}';
               {'#{fname := PF}', _} -> 'Var#{fname=>PF}';
@@ -428,9 +462,34 @@ render_omissible_merger({FName, {overwrite, {PMsg, NMsg}}}, Var,
           end,
           std_omitable_merge_transforms(PMsg, NMsg, FName, Var, TrUserDataVar,
                                         Opts));
+render_omissible_merger({FName, {{cond_overwrite, Type}, {PMsg, NMsg}, Tr}},
+                        Var, TrUserDataVar, AnRes, Opts) ->
+    ?expr(case {'PMsg', 'NMsg'} of
+              {'#{fname := PF}', '#{fname := NF}'} ->
+                  'NF@E' = 'EncoderFn'('NF', 'TrUserData'),
+                  case '<is-type-default(NF@E)>' of
+                      false -> 'Var#{fname=>NF}';
+                      true  -> 'Var#{fname=>PF}'
+                  end;
+              {_, '#{fname := NF}'} ->
+                  'NF@E' = 'EncoderFn'('NF', 'TrUserData'),
+                  case '<is-type-default(NF@E)>' of
+                      false -> 'Var#{fname=>NF}';
+                      true  -> 'Var'
+                  end;
+              {'#{fname := PF}', _} ->
+                  'Var#{fname=>PF}';
+              _ ->
+                  'Var'
+          end,
+          type_default_tester_transforms(Type, AnRes) ++
+              [replace_term('EncoderFn', Tr(encode))] ++
+              merge_transforms_for_omissible_enc(FName, Var, Opts) ++
+              std_omitable_merge_transforms(PMsg, NMsg, FName, Var,
+                                            TrUserDataVar, Opts));
 render_omissible_merger({_CFName, {overwrite_drop, {{PMsg, NMsg}, FNames}}},
                         Var,
-                        TrUserDataVar, Opts) ->
+                        TrUserDataVar, _AnRes, Opts) ->
     Trs = std_omitable_merge_transforms(PMsg, NMsg, x, Var, TrUserDataVar,
                                         Opts),
     ?expr(case {'PMsg', 'NMsg'} of
@@ -466,7 +525,7 @@ render_omissible_merger({_CFName, {overwrite_drop, {{PMsg, NMsg}, FNames}}},
               || FName <- FNames])
           | Trs]);
 render_omissible_merger({FName, {cond_merge, {{PMsg, NMsg}, Tr, MergeFn}}}, Var,
-                        TrUserDataVar, Opts) ->
+                        TrUserDataVar, _AnRes, Opts) ->
     Trs = std_omitable_merge_transforms(PMsg, NMsg, FName, Var, TrUserDataVar,
                                         Opts),
     MergeCallTmpl = ?expr('merge'('PF','NF', 'TrUserData'), Trs),
@@ -485,7 +544,7 @@ render_omissible_merger({FName, {cond_merge, {{PMsg, NMsg}, Tr, MergeFn}}}, Var,
           ++ Trs
           ++ [replace_term('merge', Tr(merge, MergeFn))]);
 render_omissible_merger({FName, {oneof, {{PMsg, NMsg}, OFMerges}}}, Var,
-                       TrUserDataVar, Opts) ->
+                       TrUserDataVar, _AnRes, Opts) ->
     OPF = gpb_lib:var("OPF~s", [FName]),
     ONF = gpb_lib:var("ONF~s", [FName]),
     OneofTransforms = [replace_tree('OPF', OPF),
@@ -529,7 +588,7 @@ render_omissible_merger({FName, {oneof, {{PMsg, NMsg}, OFMerges}}}, Var,
 render_omissible_merger({_FName,
                          {oneof_drop, {{PMsg, NMsg}, OFMerges, FNames}}},
                         Var,
-                        TrUserDataVar, Opts) ->
+                        TrUserDataVar, _AnRes, Opts) ->
     ?expr(case {'PMsg', 'NMsg'} of
               '{#{fname := PF}, #{fname := NF}}' ->
                   'Var#{fname=>merge(PF,NF)}';
@@ -620,6 +679,46 @@ std_omitable_merge_transforms(PMsg, NMsg, FName, Var, TrUserDataVar, Opts) ->
      replace_tree('#{fname := _}', gpb_lib:map_match([{FName, ?expr(_)}],
                                                      Opts)),
      replace_tree('TrUserData', TrUserDataVar)].
+
+merge_transforms_for_omissible_enc(FName, Var, Opts) ->
+    NF@E = gpb_lib:var("NF~s@E", [FName]),
+    [replace_tree('NF@E', NF@E),
+     replace_tree('Var#{fname=>NF@E}', gpb_lib:map_set(Var, [{FName, NF@E}],
+                                                       Opts))].
+
+type_default_tester_transforms(Type, AnRes) ->
+    IsEnum = case Type of
+                 {enum,_} -> true;
+                 _ -> false
+             end,
+    %% Input data may be both freshly decoded values during decoding,
+    %% or via calls to <mod>:merge_msgs. Iin the latter case, input
+    %% there are some more valid values are allowed that never appear
+    %% during decoding, such as io-lists for strings etc.
+    TypeDefaultTestExpr =
+        if Type =:= string ->
+                ?expr(is_empty_string('NF@E'));
+           Type =:= bytes ->
+                ?expr((iolist_size('NF@E') =:= 0));
+           Type =:= float;
+           Type =:= double ->
+                %% Need to compare with +0.0 since Erl 26.1 to avoid
+                %% compilation warnings. Only +0.0 is the type default.
+                ?expr(('NF@E' =:= '+0.0' orelse 'NF@E' =:= 0),
+                      [replace_tree('+0.0', erl_syntax:text("+0.0"))]);
+           IsEnum ->
+                TypeDefault = gpb_lib:proto3_type_default(Type, AnRes),
+                ?expr(('NF@E' =:= '<TypeDefault>' orelse 'NF@E' =:= 0),
+                      [replace_term('<TypeDefault>', TypeDefault)]);
+           true ->
+                TypeDefault = gpb_lib:proto3_type_default(Type, AnRes),
+                ?expr(('NF@E' =:= '<TypeDefault>'),
+                      [replace_term('<TypeDefault>', TypeDefault)])
+        end,
+    [replace_tree('<is-type-default(NF@E)>', TypeDefaultTestExpr)].
+
+append_to_var(VarSTree, Suffix) ->
+    erl_syntax:variable(erl_syntax:variable_literal(VarSTree) ++ Suffix).
 
 zip4([A|T1], [B|T2], [C|T3], [D|T4]) -> [{A,B,C,D} | zip4(T1, T2, T3, T4)];
 zip4([], [], [], [])                 -> [].

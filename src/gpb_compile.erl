@@ -4507,8 +4507,16 @@ format_erl(Mod, Defs, DefsNoRenamings, DefsForIntrospect,
        [[gpb_gen_encoders:format_encoders_top_function(Defs, AnRes, Opts),
          "\n",
          if DoNif ->
-                 ?f("~s~n", [gpb_gen_nif:format_nif_encoder_error_wrappers(
-                               Defs, AnRes, Opts)]);
+                 [gpb_gen_nif:format_nif_encoder_error_wrappers(Defs, AnRes,
+                                                                Opts),
+                  "\n",
+                  if DoMergers ->
+                          %% Mergers need the generated is_empty_string/1
+                          gpb_gen_encoders:format_aux_common_encoders(
+                            Defs, AnRes, Opts);
+                     true ->
+                          ""
+                  end];
             not DoNif ->
                  [gpb_gen_encoders:format_msg_encoders(Defs, AnRes, Opts,
                                                        true),

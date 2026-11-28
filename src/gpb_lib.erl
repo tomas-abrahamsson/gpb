@@ -46,6 +46,7 @@
 -export([zip_for_non_opt_fields/2]).
 -export([any_field_is_sub_msg/1]).
 -export([any_field_is_repeated/1]).
+-export([any_field_is_defaulty/1]).
 -export([any_enum_field_exists/1]).
 -export([any_packed_field_exists/1]).
 -export([at_least_one_submsg_with_size_not_known_at_compile_time_exists/1]).
@@ -267,6 +268,12 @@ any_field_is_repeated(Fields) ->
               end,
               Fields).
 
+any_field_is_defaulty(Fields) ->
+    lists:any(fun(#?gpb_field{occurrence=Occ}) -> Occ == defaulty;
+                 (#gpb_oneof{}) -> false
+              end,
+              Fields).
+
 any_enum_field_exists(UsedTypes) ->
     sets:fold(fun({enum,_}, _Acc) -> true;
                  (_, Acc)         -> Acc
@@ -336,7 +343,7 @@ classify_field_merge_action(FieldDef) ->
         #?gpb_field{occurrence=defaulty, type={group, _}} -> msgmerge;
         #?gpb_field{occurrence=required}                  -> overwrite;
         #?gpb_field{occurrence=optional}                  -> overwrite;
-        #?gpb_field{occurrence=defaulty}                  -> overwrite;
+        #?gpb_field{occurrence=defaulty}                  -> cond_overwrite;
         #?gpb_field{occurrence=repeated}                  -> seqadd
     end.
 

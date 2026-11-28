@@ -3610,6 +3610,8 @@ nif_code_test_() ->
        ?nif_if_supported(nif_encode_decode_oneof),
        ?nif_if_supported(nif_encode_decode_mapfields),
        ?nif_if_supported(nif_encode_decode_proto3),
+       ?nif_if_supported(nif_merge_defaulted_proto3_msgs),
+       ?nif_if_supported(nif_merge_optional_defaulted_proto3_msgs),
        ?nif_if_supported(nif_with_cxx_keywords),
        ?nif_if_supported(nif_enum_in_msg),
        ?nif_if_supported(nif_enum_with_pkgs),
@@ -3941,6 +3943,146 @@ nif_encode_decode_proto3() ->
                         ok
                 end)
       end).
+
+nif_merge_defaulted_proto3_msgs(features) -> [proto3];
+nif_merge_defaulted_proto3_msgs(title) -> "Merge defaulted proto3 fields".
+nif_merge_defaulted_proto3_msgs() ->
+    with_tmpdir(
+      fun(TmpDir) ->
+              %% Construct
+              %%    message <MM> { <M> m = 1; }
+              %%    message <M> { <type> f1 = 1, uint32 f2 = 2; }
+              %% for several types
+              %% Encode messages
+              %%   bin1 = { m = { f1 = <some-non-type-default-value>, f2 = 0 }}
+              %%   bin2 = { m = { f1 = <type-default>,                f2 = 2 }}
+              %% Concatnate bin1 ++ bin2 and decode the concatenated result,
+              %% it should be { f1 = <some-non-type-default-value>, f2 = 2 }
+              %% The f2 = 2 is needed to stop bin2 from becoming just <<>>.
+              %%
+              %% However when the field is optional, it should overwrite
+              %% just as in proto2. (next nif test)
+              %%
+              %% This verifies the merging of proto3 fields with default
+              %% values in the gpb module versus what the protobuf c++ lib does.
+              %%
+              Mod = gpb_nif_test_merge_defaulted,
+              MsgInfos = infos_for_proto3_defaulted(),
+              Defs = defs_from_proto3_defaulted(MsgInfos),
+              {ok, Code} = compile_nif_msg_defs(Mod, Defs, TmpDir),
+              in_separate_vm(
+                TmpDir, Mod, Code,
+                fun() ->
+                        gpb_merges_defaulted_proto3_same_as_nif(
+                          MsgInfos, Mod, Defs,
+                          merge_should_keep_f1_from_msg1),
+
+                        gpb_merges_typedefault_for_defaulty_same_as_nif(
+                          Mod, Defs)
+                end)
+      end).
+
+nif_merge_optional_defaulted_proto3_msgs(features) -> [proto3, p3_optional];
+nif_merge_optional_defaulted_proto3_msgs(title) ->
+    "Merge optional defaulted proto3 fields".
+nif_merge_optional_defaulted_proto3_msgs() ->
+    with_tmpdir(
+      fun(TmpDir) ->
+              Mod = gpb_nif_test_merge_optional_defaulted,
+              MsgInfos = infos_for_proto3_defaulted(),
+              Defs0 = defs_from_proto3_defaulted(MsgInfos),
+              Defs1 = change_occurrence_to(Defs0, optional),
+              {ok, Code} = compile_nif_msg_defs(Mod, Defs1, TmpDir),
+              in_separate_vm(
+                TmpDir, Mod, Code,
+                fun() ->
+                        gpb_merges_defaulted_proto3_same_as_nif(
+                          MsgInfos, Mod, Defs1,
+                          merge_should_overwrite_f1_from_msg2)
+                end)
+      end).
+
+infos_for_proto3_defaulted() ->
+    [#{mm => 'II', msg => 'I', type => int32, non_default => 1},
+     #{mm => 'BB', msg => 'B', type => bool, non_default => true},
+     #{mm => 'DD', msg => 'D', type => double, non_default => 1.0},
+     #{mm => 'SS', msg => 'S', type => string, non_default => "a"},
+     #{mm => 'YY', msg => 'Y', type => bytes, non_default => <<"a">>},
+     #{mm => 'EE', msg => 'E', type => {enum,'EType'}, non_default => 'ET_A'}].
+
+defs_from_proto3_defaulted(Info) ->
+    AllMsgNames = lists:append([[Mm, Msg] || #{mm := Mm, msg := Msg} <- Info]),
+    [{syntax, "proto3"},
+     {proto3_msgs, AllMsgNames},
+     {{enum,'EType'}, [{'ET_UNSET', 0}, {'ET_A', 1}]}
+     | lists:append(
+         [[{{msg, Mm},
+            [#?gpb_field{name = m, fnum = 1, rnum = 2, type = {msg, MsgName},
+                         occurrence = defaulty, opts = []}]},
+           {{msg, MsgName},
+            [#?gpb_field{name = f1, fnum = 2, rnum = 2, type = Type,
+                         occurrence = defaulty, opts = []},
+             #?gpb_field{name = f2, fnum = 3, rnum = 3, type = int32,
+                         occurrence = defaulty, opts = []}]}]
+          || #{mm := Mm,
+               msg := MsgName, type := Type} <- Info])].
+
+gpb_merges_defaulted_proto3_same_as_nif(MsgInfos, NifMod, Defs, Expectation) ->
+    lists:foreach(
+      fun(#{mm := Mm, msg := MsgName, type := Type,
+            non_default := Value}=MsgInfo) ->
+              Default = gpb:proto3_type_default(Type, Defs),
+              Msg1 = {Mm, {MsgName, Value,   0}},
+              Msg2 = {Mm, {MsgName, Default, 2}},
+              Debug0 = #{msg_info => MsgInfo, defs => Defs,
+                         msg1 => Msg1, msg2 => Msg2,
+                         type_default => Default},
+              Encoded1  = NifMod:encode_msg(Msg1),
+              Encoded1B = gpb:encode_msg(Msg1, Defs),
+              ?assertEqual(Encoded1, Encoded1B, Debug0),
+              Encoded2  = NifMod:encode_msg(Msg2),
+              Encoded2B = gpb:encode_msg(Msg2, Defs),
+              ?assertEqual(Encoded2, Encoded2B, Debug0),
+              Concatenated = <<Encoded1/binary, Encoded2/binary>>,
+              DecodedMsg   = NifMod:decode_msg(Concatenated, Mm),
+              Debug1 = Debug0#{msg_info => MsgInfo,
+                               concatenated => Concatenated,
+                               pb_decoded => DecodedMsg},
+              case Expectation of
+                  merge_should_keep_f1_from_msg1 ->
+                      ?assertEqual({Mm, {MsgName, Value, 2}}, DecodedMsg,
+                                   Debug1);
+                  merge_should_overwrite_f1_from_msg2 ->
+                      ?assertEqual({Mm, {MsgName, Default, 2}}, DecodedMsg,
+                                   Debug1)
+              end,
+              ?assertEqual(DecodedMsg, gpb:decode_msg(Concatenated, Mm, Defs),
+                           Debug1),
+              ok
+      end,
+      MsgInfos).
+
+gpb_merges_typedefault_for_defaulty_same_as_nif(NifMod, Defs) ->
+    %% simulate someone sending us {'I', 0, 3} even though 0 should never be
+    %% sent. Check that they decode the same. Here 0 overwrites, in contrast
+    %% to how it works when merging full messages.
+    BinA = <<16, 1, 24, 2>> = NifMod:encode_msg({'I', 1, 2}),
+    BinB = <<16, 0, 24, 3>>,
+    BinAB = <<BinA/binary, BinB/binary>>,
+    {'I', 0, 3} = gpb:decode_msg(BinAB, 'I', Defs),
+    {'I', 0, 3} = NifMod:decode_msg(BinAB, 'I'),
+    ok.
+
+change_occurrence_to(Defs, NewOccurrence) ->
+    [case Def of
+         {{msg, MsgName}, Fields} ->
+             Fields2 = [F#?gpb_field{occurrence = NewOccurrence}
+                        || F <- Fields],
+             {{msg, MsgName}, Fields2};
+         Other ->
+             Other
+     end
+     || Def <- Defs].
 
 nif_encode_decode_mapfields(NEDM, Defs) ->
     OrigMsg = usort_all_fields(mk_msg(map1, Defs, small_random)),
@@ -4985,9 +5127,11 @@ format_enumerator({N,V}) ->
 format_field(#?gpb_field{name=FName, fnum=FNum, type=Type,
                          occurrence=Occurrence},
              IsProto3) ->
-    OccurrenceTxt = if Occurrence == repeated -> repeated;
-                       IsProto3               -> "";
-                       true                   -> Occurrence
+    OccurrenceTxt = case {IsProto3, Occurrence} of
+                        {_, repeated}    -> repeated;
+                        {true, optional} -> optional;
+                        {true, _}        -> "";
+                        {_, _}           -> Occurrence
                     end,
     case Type of
         {map,_,_} ->

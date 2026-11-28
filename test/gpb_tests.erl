@@ -719,6 +719,99 @@ min_sint(NumBits) -> -pow2(NumBits-1).
 
 pow2(NumBits) ->     (1 bsl NumBits).
 
+decoding_should_merge_scalars_test() ->
+    Defs1 = [{{msg,m1}, [#?gpb_field{name=a, fnum=3, rnum=#m1.a, type=uint32,
+                                     occurrence=required, opts=[]}]}],
+    #m1{a=2} =
+        decode_msg(<<(encode_msg(#m1{a=1}, Defs1))/binary,
+                     (encode_msg(#m1{a=2}, Defs1))/binary>>,
+                   m1,
+                   Defs1),
+
+    Defs2 = [{{msg,m1}, [#?gpb_field{name=a, fnum=3, rnum=#m1.a, type=bytes,
+                                     occurrence=optional, opts=[]}]}],
+    #m1{a = <<"1">>} =
+        decode_msg(<<(encode_msg(#m1{a = <<"1">>}, Defs2))/binary,
+                     (encode_msg(#m1{a = undefined}, Defs2))/binary>>,
+                   m1,
+                   Defs2),
+    #m1{a = <<"2">>} =
+        decode_msg(<<(encode_msg(#m1{a = undefined}, Defs2))/binary,
+                     (encode_msg(#m1{a = <<"2">>}, Defs2))/binary>>,
+                   m1,
+                   Defs2),
+    #m1{a = <<"2">>} =
+        decode_msg(<<(encode_msg(#m1{a = <<"1">>}, Defs2))/binary,
+                     (encode_msg(#m1{a = <<"2">>}, Defs2))/binary>>,
+                   m1,
+                   Defs2),
+    ok.
+
+decoding_should_merge_submsgs_test() ->
+    Defs1 = [{{msg,m1}, [#?gpb_field{name=a, fnum=1, rnum=#m1.a, type={msg, m4},
+                                     occurrence=optional, opts=[]}]},
+             {{msg,m4}, [#?gpb_field{name=x, fnum=2, rnum=#m4.x, type=uint32,
+                                     occurrence=optional, opts=[]},
+                         #?gpb_field{name=y, fnum=3, rnum=#m4.y, type=uint32,
+                                     occurrence=optional, opts=[]}]}],
+    #m1{a=#m4{x=1, y=2}} =
+        decode_msg(<<(encode_msg(#m1{a = #m4{x = 1}}, Defs1))/binary,
+                     (encode_msg(#m1{a = #m4{y = 2}}, Defs1))/binary>>,
+                   m1,
+                   Defs1),
+    ok.
+
+decoding_should_merge_proto3_submsgs_test() ->
+    DefsA = [{syntax,"proto3"},
+             {proto3_msgs, [m1, m4]},
+             {{msg,m1}, [#?gpb_field{name=a, fnum=1, rnum=#m1.a, type={msg, m4},
+                                     occurrence=defaulty, opts=[]}]},
+             {{msg,m4}, [#?gpb_field{name=x, fnum=2, rnum=#m4.x, type=uint32,
+                                     occurrence=defaulty, opts=[]},
+                         #?gpb_field{name=y, fnum=3, rnum=#m4.y, type=uint32,
+                                     occurrence=defaulty, opts=[]}]}],
+    Msg1 = #m1{a = #m4{x = 1}},
+    Msg2 = #m1{a = #m4{x = 0, y = 2}},
+
+    %% The type-default (x=0) does not override Msg1's value x=1
+    #m1{a=#m4{x=1, y=2}} = merge_msgs(Msg1, Msg2, DefsA),
+    BinA = <<(encode_msg(Msg1, DefsA))/binary,
+             (encode_msg(Msg2, DefsA))/binary>>,
+    #m1{a=#m4{x=1, y=2}} = decode_msg(BinA, m1, DefsA),
+
+    %% But if the field is optional, then the type-default (x=0) _should_
+    %% override Msg1's value x=1
+    %%
+    %% Need to specify proto_defs_version for gpb_compile_tests, to keep
+    %% it from converting to the latest format when compiling it:
+    %% optional would have changed to defaulty in that process.
+    DefsB =
+        ([{proto_defs_version, 2}] ++
+             lists:keydelete({msg, m4}, 1, DefsA) ++
+             [{{msg,m4}, [#?gpb_field{name=x, fnum=2, rnum=#m4.x, type=uint32,
+                                      occurrence=optional, opts=[]},
+                          %%                     ^^^^^^^^-changed (below too)
+                          #?gpb_field{name=y, fnum=3, rnum=#m4.y, type=uint32,
+                                      occurrence=optional, opts=[]}]}]),
+    #m1{a=#m4{x=0, y=2}} = merge_msgs(Msg1, Msg2, DefsB),
+    %%          ^-changed (below too)
+    BinB = <<(encode_msg(Msg1, DefsB))/binary,
+             (encode_msg(Msg2, DefsB))/binary>>,
+    #m1{a=#m4{x=0, y=2}} = decode_msg(BinB, m1, DefsB),
+
+    %% The above was when merging messages, or decoding and another full
+    %% message got decoded and was merged.
+    %%
+    %% There is also the case when just a defaulty scalar field occurs again
+    %% and should be merged. So simulate someone sending us {'I', 0, 3} even
+    %% though 0 should never be sent. Check that they decode properly.
+    %% Here 0 overwrites, in contrast to how it works when merging messages.
+    %%
+    Bin1 = encode_msg(#m4{x = 1, y = 2}, DefsB),
+    Bin2 = encode_msg(#m4{x = 0, y = 3}, DefsB),
+    #m4{x=0, y=3} = decode_msg(<<Bin1/binary, Bin2/binary>>, m4, DefsA).
+
+
 %% -------------------------------------------------------------
 
 encode_required_varint_field_test() ->
@@ -896,8 +989,6 @@ decode_packed_repeated_bools_test() ->
                    [{{msg,m1},[#?gpb_field{name=a,fnum=4,rnum=#m1.a,
                                            type=bool, occurrence=repeated,
                                            opts=[packed]}]}]).
-
-
 
 encode_double_test() ->
     <<9,0,0,0,0,0,0,242,63>> =
