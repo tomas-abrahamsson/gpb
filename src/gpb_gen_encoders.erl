@@ -254,6 +254,7 @@ format_aux_encoders(Defs, AnRes) ->
 
 format_aux_common_encoders(_Defs, AnRes, _Opts) ->
     %% Used also from json encoding
+    %% and from gen_mergers
     format_is_empty_string(AnRes).
 
 format_enum_encoders(Defs, #anres{used_types=UsedTypes}) ->

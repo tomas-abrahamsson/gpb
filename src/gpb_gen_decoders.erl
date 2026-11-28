@@ -743,9 +743,10 @@ format_vi_based_field_decoder(MsgName, XFieldDef, AnRes, Opts) ->
     MsgVar =?expr(Msg),
     {InParam, PrevValue} = decoder_in_param(MsgVar, MsgName, XFieldDef),
     ReadFieldDefFn = gpb_lib:mk_fn(dfp_read_field_def_, MsgName),
+    MergeAction = classify_xfield_merge_action(XFieldDef),
     OutParam = updated_merged_param(MsgName, XFieldDef, AnRes,
                                     FVar, PrevValue, MsgVar,
-                                    TrUserDataVar),
+                                    TrUserDataVar, MergeAction),
     Tr = gpb_gen_translators:mk_find_tr_fn_elem(MsgName, FieldDef, IsOneof,
                                                 AnRes),
     DExpr = decode_int_value(ExtValue, Rest, TrUserDataVar,
@@ -894,9 +895,10 @@ format_group_field_decoder(MsgName, XFieldDef, AnRes) ->
     TrUserDataVar = ?expr(TrUserData),
     MsgVar = ?expr(Msg),
     {InParam, PrevValue} = decoder_in_param(MsgVar, MsgName, XFieldDef),
+    MergeAction = classify_xfield_merge_action(XFieldDef),
     OutParam = updated_merged_param(MsgName, XFieldDef, AnRes,
                                     ResVar, PrevValue, MsgVar,
-                                    TrUserDataVar),
+                                    TrUserDataVar, MergeAction),
     Tr = gpb_gen_translators:mk_find_tr_fn_elem(MsgName, FieldDef, IsOneof,
                                                 AnRes),
     T = gpb_codegen:mk_fn(
@@ -919,11 +921,11 @@ format_group_field_decoder(MsgName, XFieldDef, AnRes) ->
         tree = T}.
 
 updated_merged_param(MsgName, XFieldDef, AnRes, NewValue, PrevValue,
-                     MsgVar, TrUserDataVar) ->
+                     MsgVar, TrUserDataVar, MergeAction) ->
     Tr = gpb_gen_translators:mk_find_tr_fn_elem_or_default(MsgName, XFieldDef,
                                                            AnRes),
     MergedValue = merge_field_expr(XFieldDef, PrevValue, NewValue,
-                                   MsgName, Tr, TrUserDataVar,
+                                   MsgName, Tr, TrUserDataVar, MergeAction,
                                    AnRes),
     case XFieldDef of
         {#?gpb_field{name=FName}, false} ->
@@ -933,9 +935,17 @@ updated_merged_param(MsgName, XFieldDef, AnRes, NewValue, PrevValue,
     end.
 
 merge_field_expr({FieldDef, false}, PrevValue, NewValue,
-                 MsgName, Tr, TrUserDataVar, AnRes) ->
-    case gpb_lib:classify_field_merge_action(FieldDef) of
+                 MsgName, Tr, TrUserDataVar, MergeAction, AnRes) ->
+    case MergeAction of
         overwrite ->
+            NewValue;
+        cond_overwrite ->
+            %% cond_overwrite implies 'defaulty' thus proto3.
+            %% During decode, type-defaulted 'defaulty' fields are not
+            %% expected to be present on the wire.
+            %% If they are present anyway, protobuf does not treat it specially,
+            %% but just overwrites. This is in contrast to msg-merging, where
+            %% a type-defaulted value does not overwrite.
             NewValue;
         seqadd ->
             ElemPath = [MsgName, gpb_lib:get_field_name(FieldDef)],
@@ -963,7 +973,7 @@ merge_field_expr({FieldDef, false}, PrevValue, NewValue,
                    replace_tree('TrUserData', TrUserDataVar)])
     end;
 merge_field_expr({FieldDef, {true, CFName}}, PrevValue, NewValue,
-                 MsgName, Tr, TrUserDataVar, AnRes)->
+                 MsgName, Tr, TrUserDataVar, _MergeAction, AnRes)->
     CfElemPath = [MsgName, CFName],
     CfTransl = gpb_gen_translators:find_translation(CfElemPath, decode, AnRes),
     #?gpb_field{name=FName, type=Type} = FieldDef,
@@ -1033,9 +1043,10 @@ format_fixlen_field_decoder(MsgName, XFieldDef, AnRes) ->
     {InParam, PrevValue} = decoder_in_param(MsgVar, MsgName, XFieldDef),
     TrUserDataVar = ?expr(TrUserData),
     TrValue = ?expr('Tr'(Value, TrUserData), [replace_term('Tr', TranslFn)]),
+    MergeAction = classify_xfield_merge_action(XFieldDef),
     Param2 = updated_merged_param(MsgName, XFieldDef, AnRes,
                                   TrValue, PrevValue, MsgVar,
-                                  TrUserDataVar),
+                                  TrUserDataVar, MergeAction),
     ReadFieldDefFnName = gpb_lib:mk_fn(dfp_read_field_def_, MsgName),
     T = gpb_codegen:mk_fn(
           gpb_lib:mk_fn(d_field_, MsgName, FName),
@@ -1061,6 +1072,7 @@ format_floating_point_field_decoder(MsgName, XFieldDef, Type, AnRes) ->
     TrUserDataVar = ?expr(TrUserData),
     MsgVar = ?expr(Msg),
     {InParam, PrevValue} = decoder_in_param(MsgVar, MsgName, XFieldDef),
+    MergeAction0 = classify_xfield_merge_action(XFieldDef),
     OutParamReplacements =
         [begin
              TrOutExpr = ?expr('Tr'('OutExpr', TrUserData),
@@ -1068,13 +1080,15 @@ format_floating_point_field_decoder(MsgName, XFieldDef, Type, AnRes) ->
                                 replace_tree('OutExpr', OutExpr)]),
              UpdatedOutExpr = updated_merged_param(MsgName, XFieldDef, AnRes,
                                                    TrOutExpr, PrevValue,
-                                                   MsgVar, TrUserDataVar),
+                                                   MsgVar, TrUserDataVar,
+                                                   MergeAction),
              replace_tree(Marker, UpdatedOutExpr)
          end
-         || {Marker, OutExpr} <- [{'OutParam', ?expr(Value)},
-                                  {'InfinityOutParam', ?expr(infinity)},
-                                  {'-InfinityOutParam', ?expr('-infinity')},
-                                  {'NanOutParam', ?expr(nan)}]],
+         || {Marker, OutExpr, MergeAction}
+                <- [{'OutParam', ?expr(Value), MergeAction0},
+                    {'InfinityOutParam', ?expr(infinity), overwrite},
+                    {'-InfinityOutParam', ?expr('-infinity'), overwrite},
+                    {'NanOutParam', ?expr(nan), overwrite}]],
     ReadFieldDefFnName = gpb_lib:mk_fn(dfp_read_field_def_, MsgName),
     Replacements =
         [replace_tree('InParam', InParam),
@@ -1433,7 +1447,11 @@ map_msgdef_fields_o_for_non_unknowns(Fun, Fields) ->
         [],
         Fields)).
 
+classify_xfield_merge_action({#?gpb_field{}=FieldDef, _IsOneof}) ->
+    gpb_lib:classify_field_merge_action(FieldDef).
+
 tuplify(Expr, Rest) ->
     ?expr({'Expr', 'Rest'},
           [replace_tree('Expr', Expr),
            replace_tree('Rest', Rest)]).
+
