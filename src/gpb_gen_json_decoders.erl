@@ -1621,21 +1621,23 @@ format_json_p3wellknown_helpers(Defs, AnRes, Opts) ->
         end) || NeedsEnsureList],
      [begin
           FieldInfos = field_info_trees(MsgName, MsgDef, AnRes, Opts),
-          gpb_codegen:format_fn(
-            gpb_lib:mk_fn(fj_default_, MsgName),
-            fun(TrUserData) ->
-                    fj_mk_msg(['value,...'], 'MsgName', 'field-infos',
-                              TrUserData)
-            end,
-            [splice_trees(
-               'value,...',
-               [begin
-                    Default = gpb_lib:proto3_type_default(Type, AnRes),
-                    erl_syntax:abstract(Default)
-                end
-                || #?gpb_field{type=Type} <- MsgDef]),
-             replace_term('MsgName', MsgName),
-             replace_tree('field-infos', FieldInfos)])
+          FnName = gpb_lib:mk_fn(fj_default_, MsgName),
+          [gpb_lib:nowarn_unused_function(FnName, 1),
+           gpb_codegen:format_fn(
+             FnName,
+             fun(TrUserData) ->
+                     fj_mk_msg(['value,...'], 'MsgName', 'field-infos',
+                               TrUserData)
+             end,
+             [splice_trees(
+                'value,...',
+                [begin
+                     Default = gpb_lib:proto3_type_default(Type, AnRes),
+                     erl_syntax:abstract(Default)
+                 end
+                 || #?gpb_field{type=Type} <- MsgDef]),
+              replace_term('MsgName', MsgName),
+              replace_tree('field-infos', FieldInfos)])]
       end
       || {{msg,MsgName},MsgDef} <- Defs,
          lists:member(MsgName, p3wellknown_wrappers())],
