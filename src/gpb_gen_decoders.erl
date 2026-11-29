@@ -217,10 +217,10 @@ format_msg_decoders(Defs, AnRes, Opts) ->
          end)
        || {{msg,MsgName},_Fields} <- Defs]
       || gpb_lib:get_bypass_wrappers_by_opts(Opts)],
-     [format_msg_decoder(Name, MsgDef, Defs, AnRes, Opts)
+     [format_msg_decoder(Name, MsgDef, AnRes, Opts)
       || {_Type, Name, MsgDef} <- gpb_lib:msgs_or_groups(Defs)]].
 
-format_msg_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
+format_msg_decoder(MsgName, MsgDef, AnRes, Opts) ->
     %% The general idea here is:
     %%
     %% - The code layout function can assume pass_as_records
@@ -231,7 +231,7 @@ format_msg_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
     %%   is also done post-generation using the code-morpher.
     %%
     TrUserDataVar = ?expr(TrUserData),
-    InitExprs = gpb_decoders_lib:init_exprs(MsgName, MsgDef, Defs,
+    InitExprs = gpb_decoders_lib:init_exprs(MsgName, MsgDef,
                                             TrUserDataVar, AnRes, Opts),
     Fns = lists:flatten(
             [format_msg_decoder_read_field(MsgName, MsgDef, InitExprs,

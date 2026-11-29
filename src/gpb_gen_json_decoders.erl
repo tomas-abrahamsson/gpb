@@ -128,14 +128,14 @@ format_msg_decoders(Defs, AnRes, Opts) ->
       || gpb_lib:get_bypass_wrappers_by_opts(Opts)],
      [case {Type, test_proto3_wellknown(MsgName, MsgDef)} of
           {msg, {true, FormatterFn}} ->
-              FormatterFn(MsgName, MsgDef, Defs, AnRes, Opts);
+              FormatterFn(MsgName, MsgDef, AnRes, Opts);
           _ ->
-              format_msg_decoder(MsgName, MsgDef, Defs, AnRes, Opts)
+              format_msg_decoder(MsgName, MsgDef, AnRes, Opts)
       end
       || {Type, MsgName, MsgDef} <- gpb_lib:msgs_or_groups(Defs)],
      format_helpers(Defs, AnRes, Opts)].
 
-format_msg_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
+format_msg_decoder(MsgName, MsgDef, AnRes, Opts) ->
     %% Compared to decoding from protobuf wire-format (gpb_gen_decoders),
     %% We do not need to do any merging here intertwined with decoding.
     %% In Json, a key can occur only once.
@@ -153,7 +153,7 @@ format_msg_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
     TrUserDataVar = erl_syntax:variable("TrUserData"),
 
     TmpAnRes = set_field_pass_as_params_for_all_msgs(AnRes),
-    InitExprs1 = gpb_decoders_lib:init_exprs(MsgName, MsgDef, Defs,
+    InitExprs1 = gpb_decoders_lib:init_exprs(MsgName, MsgDef,
                                              TrUserDataVar, TmpAnRes, Opts),
     FieldInfos1 = gpb_decoders_lib:calc_field_infos(MsgDef, Opts),
     {InitExprs2, FieldInfos2} = defaultify_p3wellknowns(InitExprs1, MsgDef,
@@ -777,48 +777,48 @@ format_mapfield_helper(#anres{map_types=MapTypes}, Opts) ->
 test_proto3_wellknown(MsgName, _MsgDef) ->
     case MsgName of
         'google.protobuf.Duration' ->
-            {true, fun format_p3wellknown_duration_decoder/5};
+            {true, fun format_p3wellknown_duration_decoder/4};
         'google.protobuf.Timestamp' ->
-            {true, fun format_p3wellknown_timestamp_decoder/5};
+            {true, fun format_p3wellknown_timestamp_decoder/4};
         'google.protobuf.DoubleValue' ->
-            {true, fun format_p3wellknown_wrapper_decoder/5};
+            {true, fun format_p3wellknown_wrapper_decoder/4};
         'google.protobuf.FloatValue' ->
-            {true, fun format_p3wellknown_wrapper_decoder/5};
+            {true, fun format_p3wellknown_wrapper_decoder/4};
         'google.protobuf.Int64Value' ->
-            {true, fun format_p3wellknown_wrapper_decoder/5};
+            {true, fun format_p3wellknown_wrapper_decoder/4};
         'google.protobuf.UInt64Value' ->
-            {true, fun format_p3wellknown_wrapper_decoder/5};
+            {true, fun format_p3wellknown_wrapper_decoder/4};
         'google.protobuf.Int32Value' ->
-            {true, fun format_p3wellknown_wrapper_decoder/5};
+            {true, fun format_p3wellknown_wrapper_decoder/4};
         'google.protobuf.UInt32Value' ->
-            {true, fun format_p3wellknown_wrapper_decoder/5};
+            {true, fun format_p3wellknown_wrapper_decoder/4};
         'google.protobuf.BoolValue' ->
-            {true, fun format_p3wellknown_wrapper_decoder/5};
+            {true, fun format_p3wellknown_wrapper_decoder/4};
         'google.protobuf.StringValue' ->
-            {true, fun format_p3wellknown_wrapper_decoder/5};
+            {true, fun format_p3wellknown_wrapper_decoder/4};
         'google.protobuf.BytesValue' ->
-            {true, fun format_p3wellknown_wrapper_decoder/5};
+            {true, fun format_p3wellknown_wrapper_decoder/4};
         'google.protobuf.Struct' ->
-            {true, fun format_p3wellknown_struct_decoder/5};
+            {true, fun format_p3wellknown_struct_decoder/4};
         'google.protobuf.Value' ->
-            {true, fun format_p3wellknown_value_decoder/5};
+            {true, fun format_p3wellknown_value_decoder/4};
         'google.protobuf.ListValue' ->
-            {true, fun format_p3wellknown_list_value_decoder/5};
+            {true, fun format_p3wellknown_list_value_decoder/4};
         'google.protobuf.Empty' ->
-            {true, fun format_p3wellknown_empty_decoder/5};
+            {true, fun format_p3wellknown_empty_decoder/4};
         'google.protobuf.FieldMask' ->
-            {true, fun format_p3wellknown_field_mask_decoder/5};
+            {true, fun format_p3wellknown_field_mask_decoder/4};
         _ ->
             false
     end.
 
-format_p3wellknown_duration_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
+format_p3wellknown_duration_decoder(MsgName, MsgDef, AnRes, Opts) ->
     %% Examples: "1.000340012s", "1s"
     %%
     %% 'Generated output always contains 0, 3, 6, or 9 fractional digits,
     %% depending on required precision, followed by the suffix "s".'
     FnName = gpb_lib:mk_fn(from_json_msg_, MsgName),
-    FieldInfos = field_info_trees(MsgName, MsgDef, Defs, AnRes, Opts),
+    FieldInfos = field_info_trees(MsgName, MsgDef, AnRes, Opts),
     [gpb_codegen:format_fn(
        FnName,
        fun(Str, TrUserData) ->
@@ -878,7 +878,7 @@ format_p3wellknown_duration_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
        []),
      ""].
 
-format_p3wellknown_timestamp_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
+format_p3wellknown_timestamp_decoder(MsgName, MsgDef, AnRes, Opts) ->
     %% Example: "1972-01-01T10:00:20.021Z"
     %%
     %% '0, 3, 6, or 9 fractional digits.', 'Offsets other than "Z" are also
@@ -888,7 +888,7 @@ format_p3wellknown_timestamp_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
     %% assume 2-digit years are actually 2-digit years ie in the first
     %% century AD, ie century is not guessed.
     FnName = gpb_lib:mk_fn(from_json_msg_, MsgName),
-    FieldInfos = field_info_trees(MsgName, MsgDef, Defs, AnRes, Opts),
+    FieldInfos = field_info_trees(MsgName, MsgDef, AnRes, Opts),
     [gpb_codegen:format_fn(
        FnName,
        fun(Str, TrUserData) ->
@@ -996,11 +996,11 @@ format_p3wellknown_timestamp_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
        end),
      ""].
 
-format_p3wellknown_wrapper_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
+format_p3wellknown_wrapper_decoder(MsgName, MsgDef, AnRes, Opts) ->
     FnName = gpb_lib:mk_fn(from_json_msg_, MsgName),
     [#?gpb_field{type=Type}] = MsgDef,
     DecodeJExpr = type_decode_expr(Type, ?expr(Value), ?expr(_TrUserData)),
-    FieldInfos = field_info_trees(MsgName, MsgDef, Defs, AnRes, Opts),
+    FieldInfos = field_info_trees(MsgName, MsgDef, AnRes, Opts),
     [gpb_codegen:format_fn(
        FnName,
        fun(Value, TrUserData) ->
@@ -1013,7 +1013,7 @@ format_p3wellknown_wrapper_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
         replace_term('MsgName', MsgName),
         replace_tree('field-infos', FieldInfos)])].
 
-format_p3wellknown_struct_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
+format_p3wellknown_struct_decoder(MsgName, MsgDef, AnRes, Opts) ->
     FnName = gpb_lib:mk_fn(from_json_msg_, MsgName),
     [#?gpb_field{type={map,_,_}}=Field] = MsgDef,
     %% Decoding of map fields is special in that it automatically
@@ -1022,7 +1022,7 @@ format_p3wellknown_struct_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
     %% So use a field-infos with no translation.
     DecodeJExpr = mapfield_decode_expr(MsgName, Field, ?expr(JValue),
                                        ?expr(TrUserData), AnRes),
-    FieldInfos = field_info_trees_no_tr(MsgDef, Defs, Opts),
+    FieldInfos = field_info_trees_no_tr(MsgDef, AnRes, Opts),
     [gpb_codegen:format_fn(
        FnName,
        fun(JValue, TrUserData) ->
@@ -1035,7 +1035,7 @@ format_p3wellknown_struct_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
         replace_term('MsgName', MsgName),
         replace_tree('field-infos', FieldInfos)])].
 
-format_p3wellknown_value_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
+format_p3wellknown_value_decoder(MsgName, MsgDef, AnRes, Opts) ->
     FnName = gpb_lib:mk_fn(from_json_msg_, MsgName),
     TypeNull = {enum, 'google.protobuf.NullValue'},
     TypeStruct = {msg, 'google.protobuf.Struct'},
@@ -1089,7 +1089,7 @@ format_p3wellknown_value_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
             DummyType = {msg,MsgName},
             PF = #?gpb_field{name=FName, type=DummyType, rnum=RNum,
                              occurrence=required},
-            PFieldInfos = field_info_trees(MsgName, [PF], Defs, AnRes, Opts),
+            PFieldInfos = field_info_trees(MsgName, [PF], AnRes, Opts),
             JValue = ?expr(JValue),
             gpb_codegen:format_fn(
               FnName,
@@ -1130,11 +1130,11 @@ value_guard_maker(struct_value, {msg,'google.protobuf.Struct'}, Opts) ->
 value_guard_maker(list_value, {msg,'google.protobuf.ListValue'}, Opts) ->
     fun(JVar) -> mk_is_jarray_guard(JVar, Opts) end.
 
-format_p3wellknown_list_value_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
+format_p3wellknown_list_value_decoder(MsgName, MsgDef, AnRes, Opts) ->
     FnName = gpb_lib:mk_fn(from_json_msg_, MsgName),
     [#?gpb_field{type=Type}] = MsgDef,
     DecodeJExpr = type_decode_expr(Type, ?expr(Elem), ?expr(TrUserData)),
-    FieldInfos = field_info_trees(MsgName, MsgDef, Defs, AnRes, Opts),
+    FieldInfos = field_info_trees(MsgName, MsgDef, AnRes, Opts),
     [gpb_codegen:format_fn(
        FnName,
        fun(JList, TrUserData) ->
@@ -1147,7 +1147,7 @@ format_p3wellknown_list_value_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
         replace_term('MsgName', MsgName),
         replace_tree('field-infos', FieldInfos)])].
 
-format_p3wellknown_empty_decoder(MsgName, _MsgDef, _Defs, _AnRes, _Opts) ->
+format_p3wellknown_empty_decoder(MsgName, _MsgDef, _AnRes, _Opts) ->
     FnName = gpb_lib:mk_fn(from_json_msg_, MsgName),
     [gpb_codegen:format_fn(
        FnName,
@@ -1156,9 +1156,9 @@ format_p3wellknown_empty_decoder(MsgName, _MsgDef, _Defs, _AnRes, _Opts) ->
        end,
        [replace_term('MsgName', MsgName)])].
 
-format_p3wellknown_field_mask_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
+format_p3wellknown_field_mask_decoder(MsgName, MsgDef, AnRes, Opts) ->
     FnName = gpb_lib:mk_fn(from_json_msg_, MsgName),
-    FieldInfos = field_info_trees(MsgName, MsgDef, Defs, AnRes, Opts),
+    FieldInfos = field_info_trees(MsgName, MsgDef, AnRes, Opts),
     [gpb_codegen:format_fn(
        FnName,
        fun(JStr, TrUserData) ->
@@ -1273,10 +1273,10 @@ format_p3wellknown_field_mask_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
        end),
      ""].
 
-field_info_trees(MsgName, Fields, Defs, AnRes, Opts) ->
+field_info_trees(MsgName, Fields, AnRes, Opts) ->
     erl_syntax:list(
       [begin
-           Default = gpb_lib:proto3_type_default(Type, Defs, Opts),
+           Default = gpb_lib:proto3_type_default(Type, AnRes),
            erl_syntax:tuple(
              [map_key(FName, Opts),
               erl_syntax:integer(RNum),
@@ -1285,10 +1285,10 @@ field_info_trees(MsgName, Fields, Defs, AnRes, Opts) ->
        end
        || #?gpb_field{name=FName, rnum=RNum, type=Type}=Field <- Fields]).
 
-field_info_trees_no_tr(Fields, Defs, Opts) ->
+field_info_trees_no_tr(Fields, AnRes, Opts) ->
     erl_syntax:list(
       [begin
-           Default = gpb_lib:proto3_type_default(Type, Defs, Opts),
+           Default = gpb_lib:proto3_type_default(Type, AnRes),
            erl_syntax:tuple(
              [map_key(FName, Opts),
               erl_syntax:integer(RNum),
@@ -1620,7 +1620,7 @@ format_json_p3wellknown_helpers(Defs, AnRes, Opts) ->
            (S) when is_list(S) -> S
         end) || NeedsEnsureList],
      [begin
-          FieldInfos = field_info_trees(MsgName, MsgDef, Defs, AnRes, Opts),
+          FieldInfos = field_info_trees(MsgName, MsgDef, AnRes, Opts),
           gpb_codegen:format_fn(
             gpb_lib:mk_fn(fj_default_, MsgName),
             fun(TrUserData) ->
@@ -1630,7 +1630,7 @@ format_json_p3wellknown_helpers(Defs, AnRes, Opts) ->
             [splice_trees(
                'value,...',
                [begin
-                    Default = gpb_lib:proto3_type_default(Type, Defs, Opts),
+                    Default = gpb_lib:proto3_type_default(Type, AnRes),
                     erl_syntax:abstract(Default)
                 end
                 || #?gpb_field{type=Type} <- MsgDef]),

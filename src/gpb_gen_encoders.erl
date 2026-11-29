@@ -282,15 +282,14 @@ format_map_encoders(Defs, AnRes, Opts0, IncludeStarter) ->
     format_msg_encoders(Defs, AnRes, Opts1, IncludeStarter).
 
 format_msg_encoders(Defs, AnRes, Opts, IncludeStarter) ->
-    [[format_msg_encoder(MsgName, MsgDef, Defs,
-                         AnRes, Opts,
+    [[format_msg_encoder(MsgName, MsgDef, AnRes, Opts,
                          if Type =:= group -> false;
                             true -> IncludeStarter
                          end)
       || {Type, MsgName, MsgDef} <- gpb_lib:msgs_or_groups(Defs)],
      format_special_field_encoders(Defs, AnRes)].
 
-format_msg_encoder(MsgName, [], _Defs, _AnRes, Opts, IncludeStarter) ->
+format_msg_encoder(MsgName, [], _AnRes, Opts, IncludeStarter) ->
     case IncludeStarter of
         true ->
             [[[gpb_codegen:format_fn(
@@ -312,7 +311,7 @@ format_msg_encoder(MsgName, [], _Defs, _AnRes, Opts, IncludeStarter) ->
                       Bin
               end)
     end;
-format_msg_encoder(MsgName, MsgDef, Defs, AnRes, Opts, IncludeStarter) ->
+format_msg_encoder(MsgName, MsgDef, AnRes, Opts, IncludeStarter) ->
     FNames = gpb_lib:get_field_names(MsgDef),
     FVars = [gpb_lib:var_f_n(I) || I <- lists:seq(1, length(FNames))],
     BVars = [gpb_lib:var_b_n(I) || I <- lists:seq(1, length(FNames)-1)] ++
@@ -325,7 +324,7 @@ format_msg_encoder(MsgName, MsgDef, Defs, AnRes, Opts, IncludeStarter) ->
                   Tr = gpb_gen_translators:mk_find_tr_fn(MsgName, Field, AnRes),
                   EncExpr = field_encode_expr(MsgName, MsgVar, Field, FVar,
                                               PrevBVar, TrUserDataVar,
-                                              Defs, Tr, AnRes, Opts),
+                                              Tr, AnRes, Opts),
                   E = ?expr('<NewB>' = '<encode-expr>',
                             [replace_tree('<NewB>', NewBVar),
                              replace_tree('<encode-expr>', EncExpr)]),
@@ -334,7 +333,7 @@ format_msg_encoder(MsgName, MsgDef, Defs, AnRes, Opts, IncludeStarter) ->
                   Tr = gpb_gen_translators:mk_find_tr_fn(MsgName, Field, AnRes),
                   EncExpr = field_encode_expr(MsgName, MsgVar, Field, FVar,
                                               PrevBVar, TrUserDataVar,
-                                              Defs, Tr, AnRes, Opts),
+                                              Tr, AnRes, Opts),
                   {EncExpr, dummy}
           end,
           ?expr(Bin),
@@ -394,7 +393,7 @@ format_msg_encoder(MsgName, MsgDef, Defs, AnRes, Opts, IncludeStarter) ->
         splice_trees('<encode-param-exprs>', EncodeExprs)])].
 
 field_encode_expr(MsgName, MsgVar, #?gpb_field{name=FName}=Field,
-                  FVar, PrevBVar, TrUserDataVar, Defs, Tr, _AnRes, Opts)->
+                  FVar, PrevBVar, TrUserDataVar, Tr, AnRes, Opts)->
     FEncoder = mk_field_encode_fn_name(MsgName, Field),
     #?gpb_field{occurrence=Occurrence, type=Type, fnum=FNum, name=FName}=Field,
     TrFVar = gpb_lib:prefix_var("Tr", FVar),
@@ -518,7 +517,7 @@ field_encode_expr(MsgName, MsgVar, #?gpb_field{name=FName}=Field,
                             | Transforms]);
 
                    IsEnum ->
-                        TypeDefault = gpb:proto3_type_default(Type, Defs),
+                        TypeDefault = gpb_lib:proto3_type_default(Type, AnRes),
                         ?expr(
                            begin
                                'TrF' = 'Tr'('<F>', 'TrUserData'),
@@ -534,7 +533,7 @@ field_encode_expr(MsgName, MsgVar, #?gpb_field{name=FName}=Field,
                            [replace_term('<TypeDefault>', TypeDefault)
                             | Transforms]);
                    true ->
-                        TypeDefault = gpb:proto3_type_default(Type, Defs),
+                        TypeDefault = gpb_lib:proto3_type_default(Type, AnRes),
                         ?expr(
                            begin
                                'TrF' = 'Tr'('<F>', 'TrUserData'),
@@ -645,7 +644,7 @@ field_encode_expr(MsgName, MsgVar, #?gpb_field{name=FName}=Field,
                Transforms)
     end;
 field_encode_expr(MsgName, MsgVar, #gpb_oneof{name=FName, fields=OFields},
-                  FVar, PrevBVar, TrUserDataVar, Defs, Tr, AnRes, Opts) ->
+                  FVar, PrevBVar, TrUserDataVar, Tr, AnRes, Opts) ->
     ElemPath = [MsgName, FName],
     Transl = gpb_gen_translators:find_translation(ElemPath, encode, AnRes),
     case gpb_lib:get_mapping_and_unset_by_opts(Opts) of
@@ -659,7 +658,7 @@ field_encode_expr(MsgName, MsgVar, #gpb_oneof{name=FName, fields=OFields},
                                 field_encode_oneof(
                                   MsgName, MsgVar, FVar, OFields,
                                   Transl, TrUserDataVar, PrevBVar,
-                                  Defs, Tr, AnRes, Opts))]);
+                                  Tr, AnRes, Opts))]);
         #natrecs{unset_value=Undef} ->
             ?expr(if 'F' =:= 'Undef' -> 'Bin';
                      true -> '<expr>'
@@ -670,7 +669,7 @@ field_encode_expr(MsgName, MsgVar, #gpb_oneof{name=FName, fields=OFields},
                                 field_encode_oneof(
                                   MsgName, MsgVar, FVar, OFields,
                                   Transl, TrUserDataVar, PrevBVar,
-                                  Defs, Tr, AnRes, Opts)),
+                                  Tr, AnRes, Opts)),
                    replace_tree('Undef', erl_syntax:abstract(Undef))]);
         #maps{unset_optional=present_undefined} ->
             ?expr(if 'F' =:= undefined -> 'Bin';
@@ -682,7 +681,7 @@ field_encode_expr(MsgName, MsgVar, #gpb_oneof{name=FName, fields=OFields},
                                 field_encode_oneof(
                                   MsgName, MsgVar, FVar, OFields,
                                   Transl, TrUserDataVar, PrevBVar,
-                                  Defs, Tr, AnRes, Opts))]);
+                                  Tr, AnRes, Opts))]);
         #maps{unset_optional=omitted, oneof=tuples} ->
             ?expr(case 'M' of
                       #{fname := 'F'} -> '<expr>';
@@ -696,7 +695,7 @@ field_encode_expr(MsgName, MsgVar, #gpb_oneof{name=FName, fields=OFields},
                                 field_encode_oneof(
                                   MsgName, MsgVar, FVar, OFields,
                                   Transl, TrUserDataVar, PrevBVar,
-                                  Defs, Tr, AnRes, Opts))]);
+                                  Tr, AnRes, Opts))]);
         #maps{unset_optional=omitted, oneof=flat} ->
             ?expr(case 'M' of
                       '#{tag:=Val}' -> '<expr>';
@@ -709,11 +708,11 @@ field_encode_expr(MsgName, MsgVar, #gpb_oneof{name=FName, fields=OFields},
                      field_encode_oneof_flat(
                        '#{tag:=Val}', MsgName, MsgVar, FVar, OFields,
                        Transl, TrUserDataVar, PrevBVar,
-                       Defs, Tr, AnRes, Opts))])
+                       Tr, AnRes, Opts))])
     end.
 
 field_encode_oneof(MsgName, MsgVar, FVar, OFields,
-                   Transl, TrUserDataVar, PrevBVar, Defs, Tr, AnRes, Opts) ->
+                   Transl, TrUserDataVar, PrevBVar, Tr, AnRes, Opts) ->
     TVar = gpb_lib:prefix_var("T", FVar),
     ?expr(case 'Tr'('F', 'TrUserData') of
               '{tag,TVar}' -> '<expr>'
@@ -732,14 +731,14 @@ field_encode_oneof(MsgName, MsgVar, FVar, OFields,
                   Tr2 = Tr({update_elem_path,Name}),
                   EncExpr = field_encode_expr(MsgName, MsgVar, OField2, TVar,
                                               PrevBVar, TrUserDataVar,
-                                              Defs, Tr2, AnRes, Opts),
+                                              Tr2, AnRes, Opts),
                   [replace_tree('{tag,TVar}', TagTuple),
                    replace_tree('<expr>', EncExpr)]
               end
               || #?gpb_field{name=Name}=OField <- OFields])]).
 
 field_encode_oneof_flat(ClauseMarker, MsgName, MsgVar, FVar, OFields,
-                        Transl, TrUserDataVar, PrevBVar, Defs, Tr, AnRes, Opts) ->
+                        Transl, TrUserDataVar, PrevBVar, Tr, AnRes, Opts) ->
     OFVar = gpb_lib:prefix_var("O", FVar),
     [begin
          MatchPattern = ?expr(#{name := 'OFVar'},
@@ -751,7 +750,7 @@ field_encode_oneof_flat(ClauseMarker, MsgName, MsgVar, FVar, OFields,
          Tr2 = Tr({update_elem_path,Name}),
          EncExpr = field_encode_expr(MsgName, MsgVar, OField2, OFVar,
                                      PrevBVar, TrUserDataVar,
-                                     Defs, Tr2, AnRes, Opts),
+                                     Tr2, AnRes, Opts),
          TrEncExpr = ?expr('Tr'('EncExpr', 'TrUserData'),
                            [replace_term('Tr', Transl),
                             replace_tree('EncExpr', EncExpr),

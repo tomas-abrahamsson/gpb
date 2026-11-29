@@ -65,6 +65,8 @@ analyze_defs(Defs, Sources, Renamings, Opts) ->
            map_value_types     = compute_map_value_types(MapTypes),
            group_occurrences   = find_group_occurrences(Defs),
            has_p3_opt_strings  = has_p3_opt_strings(Defs),
+           enum_infos          = calc_enum_infos(Defs),
+           string_repr         = calc_string_repr(Opts),
            unknowns_info       = UnknownsInfo,
            renamings           = Renamings}.
 
@@ -882,3 +884,23 @@ has_p3_opt_strings(Defs) ->
     catch throw:true ->
             true
     end.
+
+calc_enum_infos(Defs) ->
+    %% Definitions have been converted to latest already,
+    %% so elements are 3-tuples: {Symbol,Value,Opts}
+    %% Earlier passes already check that enums have at least one element.
+    lists:foldl(
+      fun({{enum, EnumName}, [{Sym0, V0, _} | _]}, Acc) ->
+              Acc#{EnumName => {Sym0, V0}};
+         (_Other, Acc) ->
+              Acc
+      end,
+      #{},
+      Defs).
+
+calc_string_repr(Opts) ->
+    case gpb_lib:get_strings_as_binaries_by_opts(Opts) of
+        true  -> binary;
+        false -> string
+    end.
+

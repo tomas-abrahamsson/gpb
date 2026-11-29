@@ -190,18 +190,18 @@ format_top_function_aux(MsgDefs, AnRes, Opts) ->
 format_to_json_msgs(Defs, AnRes, Opts) ->
     [case {Type, test_proto3_wellknown(MsgName, MsgDef)} of
          {msg, {true, FormatterFn}} ->
-             FormatterFn(MsgName, MsgDef, Defs, AnRes, Opts);
+             FormatterFn(MsgName, MsgDef, AnRes, Opts);
          _ ->
-             format_to_json_msg(MsgName, MsgDef, Defs, AnRes, Opts)
+             format_to_json_msg(MsgName, MsgDef, AnRes, Opts)
      end
      || {Type, MsgName, MsgDef} <- gpb_lib:msgs_or_groups(Defs)].
 
-format_to_json_msg(MsgName, MsgDef, Defs, AnRes, Opts) ->
+format_to_json_msg(MsgName, MsgDef, AnRes, Opts) ->
     case gpb_lib:get_field_names(MsgDef) of
         [] ->
             format_to_json_msg_no_fields(MsgName, Opts);
         FNames ->
-            format_to_json_msg_aux(MsgName, MsgDef, FNames, Defs, AnRes, Opts)
+            format_to_json_msg_aux(MsgName, MsgDef, FNames, AnRes, Opts)
     end.
 
 format_to_json_msg_no_fields(MsgName, Opts) ->
@@ -218,7 +218,7 @@ format_to_json_msg_no_fields(MsgName, Opts) ->
                tj_finalize_obj(tj_new_object())
        end)].
 
-format_to_json_msg_aux(MsgName, MsgDef, FNames, Defs, AnRes, Opts) ->
+format_to_json_msg_aux(MsgName, MsgDef, FNames, AnRes, Opts) ->
     FVars = [gpb_lib:var_f_n(I) || I <- lists:seq(1, length(FNames))],
     JVars = [gpb_lib:var_j_n(I) || I <- lists:seq(1, length(FNames)-1)] ++
         [last],
@@ -231,7 +231,7 @@ format_to_json_msg_aux(MsgName, MsgDef, FNames, Defs, AnRes, Opts) ->
                   Tr = gpb_gen_translators:mk_find_tr_fn(MsgName, Field, AnRes),
                   EncExpr = field_to_json_expr(MsgName, MsgVar, Field, FVar,
                                                PrevJVar, TrUserDataVar,
-                                               Defs, Tr, AnRes, Opts),
+                                               Tr, AnRes, Opts),
                   E = ?expr('NewJ' = '<to-j-expr>',
                             [replace_tree('NewJ', NewJVar),
                              replace_tree('<to-j-expr>', EncExpr)]),
@@ -240,7 +240,7 @@ format_to_json_msg_aux(MsgName, MsgDef, FNames, Defs, AnRes, Opts) ->
                   Tr = gpb_gen_translators:mk_find_tr_fn(MsgName, Field, AnRes),
                   EncExpr = field_to_json_expr(MsgName, MsgVar, Field, FVar,
                                                PrevJVar, TrUserDataVar,
-                                               Defs, Tr, AnRes, Opts),
+                                               Tr, AnRes, Opts),
                   FinalExpr = ?expr(tj_finalize_obj('<enc-expr>'),
                                     [replace_tree('<enc-expr>', EncExpr)]),
                   {FinalExpr, dummy}
@@ -287,7 +287,7 @@ format_to_json_msg_aux(MsgName, MsgDef, FNames, Defs, AnRes, Opts) ->
         splice_trees('<to-j-param-exprs>', ToJExprs)])].
 
 field_to_json_expr(MsgName, MsgVar, #?gpb_field{name=FName}=Field,
-                   FVar, PrevJVar, TrUserDataVar, Defs, Tr, AnRes, Opts)->
+                   FVar, PrevJVar, TrUserDataVar, Tr, AnRes, Opts)->
     #?gpb_field{occurrence=Occurrence, type=Type, name=FName}=Field,
     TrFVar = gpb_lib:prefix_var("Tr", FVar),
     FEncoderExpr = fun(Var) ->
@@ -365,7 +365,7 @@ field_to_json_expr(MsgName, MsgVar, #?gpb_field{name=FName}=Field,
                         | Transforms])
             end;
         defaulty ->
-            TypeDefault = gpb:proto3_type_default(Type, Defs),
+            TypeDefault = gpb_lib:proto3_type_default(Type, AnRes),
             EncodeExpr =
                 if P3PrintNoPresence ->
                         ?expr(begin
@@ -588,7 +588,7 @@ field_to_json_expr(MsgName, MsgVar, #?gpb_field{name=FName}=Field,
                 Transforms])
     end;
 field_to_json_expr(MsgName, MsgVar, #gpb_oneof{name=FName, fields=OFields},
-                   FVar, PrevJVar, TrUserDataVar, Defs, Tr, AnRes, Opts) ->
+                   FVar, PrevJVar, TrUserDataVar, Tr, AnRes, Opts) ->
     ElemPath = [MsgName, FName],
     Transl = gpb_gen_translators:find_translation(ElemPath, encode, AnRes),
     case gpb_lib:get_mapping_and_unset_by_opts(Opts) of
@@ -602,7 +602,7 @@ field_to_json_expr(MsgName, MsgVar, #gpb_oneof{name=FName, fields=OFields},
                                 field_encode_oneof(
                                   MsgName, MsgVar, FVar, OFields,
                                   Transl, TrUserDataVar, PrevJVar,
-                                  Defs, Tr, AnRes, Opts))]);
+                                  Tr, AnRes, Opts))]);
         #natrecs{unset_value=Undef} ->
             ?expr(if 'F' =:= 'Undef' -> 'Bin';
                      true -> '<expr>'
@@ -613,7 +613,7 @@ field_to_json_expr(MsgName, MsgVar, #gpb_oneof{name=FName, fields=OFields},
                                 field_encode_oneof(
                                   MsgName, MsgVar, FVar, OFields,
                                   Transl, TrUserDataVar, PrevJVar,
-                                  Defs, Tr, AnRes, Opts)),
+                                  Tr, AnRes, Opts)),
                    replace_tree('Undef', erl_syntax:abstract(Undef))]);
         #maps{unset_optional=present_undefined} ->
             ?expr(if 'F' =:= undefined -> 'Bin';
@@ -625,7 +625,7 @@ field_to_json_expr(MsgName, MsgVar, #gpb_oneof{name=FName, fields=OFields},
                                 field_encode_oneof(
                                   MsgName, MsgVar, FVar, OFields,
                                   Transl, TrUserDataVar, PrevJVar,
-                                  Defs, Tr, AnRes, Opts))]);
+                                  Tr, AnRes, Opts))]);
         #maps{unset_optional=omitted, oneof=tuples} ->
             ?expr(case 'M' of
                       #{fname := 'F'} -> '<expr>';
@@ -639,7 +639,7 @@ field_to_json_expr(MsgName, MsgVar, #gpb_oneof{name=FName, fields=OFields},
                                 field_encode_oneof(
                                   MsgName, MsgVar, FVar, OFields,
                                   Transl, TrUserDataVar, PrevJVar,
-                                  Defs, Tr, AnRes, Opts))]);
+                                  Tr, AnRes, Opts))]);
         #maps{unset_optional=omitted, oneof=flat} ->
             ?expr(case 'M' of
                       '#{tag:=Val}' -> '<expr>';
@@ -652,11 +652,11 @@ field_to_json_expr(MsgName, MsgVar, #gpb_oneof{name=FName, fields=OFields},
                      field_encode_oneof_flat(
                        '#{tag:=Val}', MsgName, MsgVar, FVar, OFields,
                        Transl, TrUserDataVar, PrevJVar,
-                       Defs, Tr, AnRes, Opts))])
+                       Tr, AnRes, Opts))])
     end.
 
 field_encode_oneof(MsgName, MsgVar, FVar, OFields,
-                   Transl, TrUserDataVar, PrevJVar, Defs, Tr, AnRes, Opts) ->
+                   Transl, TrUserDataVar, PrevJVar, Tr, AnRes, Opts) ->
     TVar = gpb_lib:prefix_var("T", FVar),
     ?expr(case 'Tr'('F', 'TrUserData') of
               '{tag,TVar}' -> '<expr>'
@@ -675,14 +675,14 @@ field_encode_oneof(MsgName, MsgVar, FVar, OFields,
                   Tr2 = Tr({update_elem_path,Name}),
                   EncExpr = field_to_json_expr(MsgName, MsgVar, OField2, TVar,
                                                PrevJVar, TrUserDataVar,
-                                               Defs, Tr2, AnRes, Opts),
+                                               Tr2, AnRes, Opts),
                   [replace_tree('{tag,TVar}', TagTuple),
                    replace_tree('<expr>', EncExpr)]
               end
               || #?gpb_field{name=Name}=OField <- OFields])]).
 
 field_encode_oneof_flat(ClauseMarker, MsgName, MsgVar, FVar, OFields,
-                        Transl, TrUserDataVar, PrevJVar, Defs, Tr, AnRes, Opts) ->
+                        Transl, TrUserDataVar, PrevJVar, Tr, AnRes, Opts) ->
     OFVar = gpb_lib:prefix_var("O", FVar),
     [begin
          MatchPattern = gpb_lib:map_match([{Name, OFVar}], Opts),
@@ -692,7 +692,7 @@ field_encode_oneof_flat(ClauseMarker, MsgName, MsgVar, FVar, OFields,
          Tr2 = Tr({update_elem_path,Name}),
          EncExpr = field_to_json_expr(MsgName, MsgVar, OField2, OFVar,
                                       PrevJVar, TrUserDataVar,
-                                      Defs, Tr2, AnRes, Opts),
+                                      Tr2, AnRes, Opts),
          TrEncExpr = ?expr('Tr'('EncExpr', 'TrUserData'),
                            [replace_term('Tr', Transl),
                             replace_tree('EncExpr', EncExpr),
@@ -819,48 +819,48 @@ primitive_type_default_to_json_expr(TypeDefault, Type, Opts) ->
 test_proto3_wellknown(MsgName, _MsgDef) ->
     case MsgName of
         'google.protobuf.Duration' ->
-            {true, fun format_to_json_p3wellknown_duration/5};
+            {true, fun format_to_json_p3wellknown_duration/4};
         'google.protobuf.Timestamp' ->
-            {true, fun format_to_json_p3wellknown_timestamp/5};
+            {true, fun format_to_json_p3wellknown_timestamp/4};
         'google.protobuf.DoubleValue' ->
-            {true, fun format_to_json_p3wellknown_wrapper/5};
+            {true, fun format_to_json_p3wellknown_wrapper/4};
         'google.protobuf.FloatValue' ->
-            {true, fun format_to_json_p3wellknown_wrapper/5};
+            {true, fun format_to_json_p3wellknown_wrapper/4};
         'google.protobuf.Int64Value' ->
-            {true, fun format_to_json_p3wellknown_wrapper/5};
+            {true, fun format_to_json_p3wellknown_wrapper/4};
         'google.protobuf.UInt64Value' ->
-            {true, fun format_to_json_p3wellknown_wrapper/5};
+            {true, fun format_to_json_p3wellknown_wrapper/4};
         'google.protobuf.Int32Value' ->
-            {true, fun format_to_json_p3wellknown_wrapper/5};
+            {true, fun format_to_json_p3wellknown_wrapper/4};
         'google.protobuf.UInt32Value' ->
-            {true, fun format_to_json_p3wellknown_wrapper/5};
+            {true, fun format_to_json_p3wellknown_wrapper/4};
         'google.protobuf.BoolValue' ->
-            {true, fun format_to_json_p3wellknown_wrapper/5};
+            {true, fun format_to_json_p3wellknown_wrapper/4};
         'google.protobuf.StringValue' ->
-            {true, fun format_to_json_p3wellknown_wrapper/5};
+            {true, fun format_to_json_p3wellknown_wrapper/4};
         'google.protobuf.BytesValue' ->
-            {true, fun format_to_json_p3wellknown_wrapper/5};
+            {true, fun format_to_json_p3wellknown_wrapper/4};
         'google.protobuf.Struct' ->
-            {true, fun format_to_json_p3wellknown_struct/5};
+            {true, fun format_to_json_p3wellknown_struct/4};
         'google.protobuf.Value' ->
-            {true, fun format_to_json_p3wellknown_value/5};
+            {true, fun format_to_json_p3wellknown_value/4};
         'google.protobuf.ListValue' ->
-            {true, fun format_to_json_p3wellknown_list_value/5};
+            {true, fun format_to_json_p3wellknown_list_value/4};
         'google.protobuf.Empty' ->
-            {true, fun format_to_json_p3wellknown_empty/5};
+            {true, fun format_to_json_p3wellknown_empty/4};
         'google.protobuf.FieldMask' ->
-            {true, fun format_to_json_p3wellknown_field_mask/5};
+            {true, fun format_to_json_p3wellknown_field_mask/4};
         _ ->
             false
     end.
 
-format_to_json_p3wellknown_duration(MsgName, MsgDef, Defs, AnRes, Opts) ->
+format_to_json_p3wellknown_duration(MsgName, MsgDef, AnRes, Opts) ->
     %% Examples: "1.000340012s", "1s"
     %%
     %% 'Generated output always contains 0, 3, 6, or 9 fractional digits,
     %% depending on required precision, followed by the suffix "s".'
     FnName = gpb_lib:mk_fn(to_json_msg_, MsgName),
-    FieldInfos = field_info_trees(MsgName, MsgDef, Defs, AnRes, Opts),
+    FieldInfos = field_info_trees(MsgName, MsgDef, AnRes, Opts),
     [gpb_codegen:format_fn(
        FnName,
        fun(Msg, TrUserData) ->
@@ -876,7 +876,7 @@ format_to_json_p3wellknown_duration(MsgName, MsgDef, Defs, AnRes, Opts) ->
        end,
        [replace_tree('field-infos', FieldInfos)])].
 
-format_to_json_p3wellknown_timestamp(MsgName, MsgDef, Defs, AnRes, Opts) ->
+format_to_json_p3wellknown_timestamp(MsgName, MsgDef, AnRes, Opts) ->
     %% Example: "1972-01-01T10:00:20.021Z"
     %%
     %% "Uses RFC 3339, where generated output will always be Z-normalized and
@@ -888,7 +888,7 @@ format_to_json_p3wellknown_timestamp(MsgName, MsgDef, Defs, AnRes, Opts) ->
     %% Should we use calendar:system_time_to_rfc3339? Maybe if on OTP >= 21
     %% and the system time at run-time has the same epoch.
     FnName = gpb_lib:mk_fn(to_json_msg_, MsgName),
-    FieldInfos = field_info_trees(MsgName, MsgDef, Defs, AnRes, Opts),
+    FieldInfos = field_info_trees(MsgName, MsgDef, AnRes, Opts),
     [gpb_codegen:format_fn(
        FnName,
        fun(Msg, TrUserData) ->
@@ -907,11 +907,11 @@ format_to_json_p3wellknown_timestamp(MsgName, MsgDef, Defs, AnRes, Opts) ->
        end,
        [replace_tree('field-infos', FieldInfos)])].
 
-format_to_json_p3wellknown_wrapper(MsgName, MsgDef, Defs, AnRes, Opts) ->
+format_to_json_p3wellknown_wrapper(MsgName, MsgDef, AnRes, Opts) ->
     FnName = gpb_lib:mk_fn(to_json_msg_, MsgName),
     ToJsonExpr = type_to_json_expr(?expr(Value), hd(MsgDef),
                                    ?expr(TrUserData), Opts),
-    FieldInfos = field_info_trees(MsgName, MsgDef, Defs, AnRes, Opts),
+    FieldInfos = field_info_trees(MsgName, MsgDef, AnRes, Opts),
     [gpb_codegen:format_fn(
        FnName,
        fun(Msg, TrUserData) ->
@@ -921,12 +921,12 @@ format_to_json_p3wellknown_wrapper(MsgName, MsgDef, Defs, AnRes, Opts) ->
        [replace_tree('field-infos', FieldInfos),
         replace_tree('to_json_expr(Value)', ToJsonExpr)])].
 
-format_to_json_p3wellknown_struct(MsgName, MsgDef, Defs, AnRes, Opts) ->
+format_to_json_p3wellknown_struct(MsgName, MsgDef, AnRes, Opts) ->
     FnName = gpb_lib:mk_fn(to_json_msg_, MsgName),
     [#?gpb_field{name=FName}] = MsgDef,
     ElemPath = [MsgName, FName, []],
     ElemTransl = gpb_gen_translators:find_translation(ElemPath, encode, AnRes),
-    FieldInfos = field_info_trees(MsgName, MsgDef, Defs, AnRes, Opts),
+    FieldInfos = field_info_trees(MsgName, MsgDef, AnRes, Opts),
     [gpb_codegen:format_fn(
        FnName,
        fun(Msg, TrUserData) ->
@@ -941,7 +941,7 @@ format_to_json_p3wellknown_struct(MsgName, MsgDef, Defs, AnRes, Opts) ->
         replace_term('MapElemTr', ElemTransl)]),
      ""].
 
-format_to_json_p3wellknown_value(MsgName, MsgDef, Defs, AnRes, Opts) ->
+format_to_json_p3wellknown_value(MsgName, MsgDef, AnRes, Opts) ->
     FnName = gpb_lib:mk_fn(to_json_msg_, MsgName),
     TypeNull = {enum, 'google.protobuf.NullValue'},
     TypeStruct = {msg, 'google.protobuf.Struct'},
@@ -995,7 +995,7 @@ format_to_json_p3wellknown_value(MsgName, MsgDef, Defs, AnRes, Opts) ->
         _ ->
             DummyType = {msg,MsgName},
             PF = #?gpb_field{name=FName, type=DummyType, rnum=RNum},
-            PFieldInfos = field_info_trees(MsgName, [PF], Defs, AnRes, Opts),
+            PFieldInfos = field_info_trees(MsgName, [PF], AnRes, Opts),
             gpb_codegen:format_fn(
               FnName,
               fun(Msg, TrUserData) ->
@@ -1020,14 +1020,14 @@ format_to_json_p3wellknown_value(MsgName, MsgDef, Defs, AnRes, Opts) ->
               replace_tree('field-infos', PFieldInfos)])
     end.
 
-format_to_json_p3wellknown_list_value(MsgName, MsgDef, Defs, AnRes, Opts) ->
+format_to_json_p3wellknown_list_value(MsgName, MsgDef, AnRes, Opts) ->
     [#?gpb_field{name=FName}=Field] = MsgDef,
     ElemPath = [MsgName, FName, []],
     ElemTransl = gpb_gen_translators:find_translation(ElemPath, encode, AnRes),
     EncoderExpr = type_to_json_expr(?expr(Elem), Field, ?expr(TrUserData),
                                     Opts),
     FnName = gpb_lib:mk_fn(to_json_msg_, MsgName),
-    FieldInfos = field_info_trees(MsgName, MsgDef, Defs, AnRes, Opts),
+    FieldInfos = field_info_trees(MsgName, MsgDef, AnRes, Opts),
     [gpb_codegen:format_fn(
        FnName,
        fun(Msg, TrUserData) ->
@@ -1039,7 +1039,7 @@ format_to_json_p3wellknown_list_value(MsgName, MsgDef, Defs, AnRes, Opts) ->
         replace_tree('<enc>', EncoderExpr)]),
      ""].
 
-format_to_json_p3wellknown_empty(MsgName, _MsgDef, _Defs, _AnRes, _Opts) ->
+format_to_json_p3wellknown_empty(MsgName, _MsgDef, _AnRes, _Opts) ->
     FnName = gpb_lib:mk_fn(to_json_msg_, MsgName),
     [gpb_codegen:format_fn(
        FnName,
@@ -1048,9 +1048,9 @@ format_to_json_p3wellknown_empty(MsgName, _MsgDef, _Defs, _AnRes, _Opts) ->
        end),
      ""].
 
-format_to_json_p3wellknown_field_mask(MsgName, MsgDef, Defs, AnRes, Opts) ->
+format_to_json_p3wellknown_field_mask(MsgName, MsgDef, AnRes, Opts) ->
     FnName = gpb_lib:mk_fn(to_json_msg_, MsgName),
-    FieldInfos = field_info_trees(MsgName, MsgDef, Defs, AnRes, Opts),
+    FieldInfos = field_info_trees(MsgName, MsgDef, AnRes, Opts),
     [gpb_codegen:format_fn(
        FnName,
        fun(Msg, TrUserData) ->
@@ -1124,14 +1124,14 @@ format_to_json_p3wellknown_field_mask(MsgName, MsgDef, Defs, AnRes, Opts) ->
        end),
      ""].
 
-field_info_trees(MsgName, Fields, Defs, AnRes, Opts) ->
+field_info_trees(MsgName, Fields, AnRes, Opts) ->
     KeyType = gpb_lib:get_maps_key_type_by_opts(Opts),
     erl_syntax:list(
       [begin
            ElemPath = [MsgName, FName],
            HasTransl = gpb_gen_translators:has_translation(
                          ElemPath, encode, AnRes),
-           Default = gpb_lib:proto3_type_default(Type, Defs, Opts),
+           Default = gpb_lib:proto3_type_default(Type, AnRes),
            erl_syntax:tuple(
              [case KeyType of
                   atom ->

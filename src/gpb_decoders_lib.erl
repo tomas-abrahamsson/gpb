@@ -22,7 +22,7 @@
 
 -module(gpb_decoders_lib).
 
--export([init_exprs/6]).
+-export([init_exprs/5]).
 -export([calc_field_infos/2]).
 -export([decoder_read_field_param/3]).
 -export([decoder_maybe_check_required_present/3]).
@@ -52,7 +52,7 @@
 %% proto3 type-default value for optional fields (or `undefined' for
 %% optional fields in proto2 messages). Also of concern is that there
 %% may be translators that set other initial values.
-init_exprs(MsgName, MsgDef, Defs, TrUserDataVar, AnRes, Opts)->
+init_exprs(MsgName, MsgDef, TrUserDataVar, AnRes, Opts)->
     UseDefaults = proplists:get_bool(defaults_for_omitted_optionals, Opts),
     UseTypeDefaults = proplists:get_bool(type_defaults_for_omitted_optionals,
                                          Opts),
@@ -83,7 +83,7 @@ init_exprs(MsgName, MsgDef, Defs, TrUserDataVar, AnRes, Opts)->
                      if SubMsgType ->
                              {AUndef, o};
                         Occurrence == defaulty ->
-                             TD = gpb_lib:proto3_type_default(Type, Defs, Opts),
+                             TD = gpb_lib:proto3_type_default(Type, AnRes),
                              ATD = erl_syntax:abstract(TD),
                              {ATD, o};
                         UseDefaults, HasDefault ->
@@ -91,7 +91,7 @@ init_exprs(MsgName, MsgDef, Defs, TrUserDataVar, AnRes, Opts)->
                              AD = erl_syntax:abstract(D),
                              {AD, m};
                         UseTypeDefaults ->
-                             TD = gpb_lib:proto2_type_default(Type, Defs, Opts),
+                             TD = gpb_lib:proto2_type_default(Type, AnRes),
                              ATD = erl_syntax:abstract(TD),
                              {ATD, m};
                         true ->

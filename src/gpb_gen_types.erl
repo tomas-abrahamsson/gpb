@@ -84,7 +84,7 @@ format_msg_record(Msg, Fields, AnRes, Opts, Defs) ->
      ?f("-record(~p,~n", [Msg]),
      ?f("        {"),
      gpb_lib:outdent_first(
-       format_hfields(Msg, 8+1, Fields, AnRes, Opts, Defs, TEnv)),
+       format_hfields(Msg, 8+1, Fields, AnRes, Defs, TEnv)),
      "\n",
      ?f("        }).~n"),
      ?f("-endif.~n")].
@@ -103,13 +103,13 @@ format_export_records(Defs) ->
 
 format_msgs_as_native_records(Defs, AnRes, Opts) ->
     TEnv = t_env(Opts),
-    [format_msg_as_native_records(Msg, Fields, AnRes, Opts, Defs, TEnv)
+    [format_msg_as_native_records(Msg, Fields, AnRes, Defs, TEnv)
      || {_, Msg, Fields} <- gpb_lib:msgs_or_groups(Defs)].
 
-format_msg_as_native_records(Msg, Fields, AnRes, Opts, Defs, TEnv) ->
+format_msg_as_native_records(Msg, Fields, AnRes, Defs, TEnv) ->
     [?f("-record #~p{~n", [Msg]),
      "         ",
-     format_hfields(Msg, 8+1, Fields, AnRes, Opts, Defs, TEnv),
+     format_hfields(Msg, 8+1, Fields, AnRes, Defs, TEnv),
      "\n",
      ?f("        }.~n")].
 
@@ -137,7 +137,7 @@ format_export_types(Defs, AnRes, Opts) ->
                "\n\n",
                "%% message types\n",
                gpb_lib:nl_join(
-                 [format_record_typespec(Name, Fields, Defs, AnRes, Opts, TEnv)
+                 [format_record_typespec(Name, Fields, Defs, AnRes, TEnv)
                   || {_, Name, Fields} <- gpb_lib:msgs_or_groups(Defs)]),
                "\n",
                ?f("-export_type([~s]).",
@@ -207,7 +207,7 @@ format_enum_export(Enum, AnRes) ->
     Enum1 = rename_enum_type(Enum, AnRes),
     ?f("~p/0", [Enum1]).
 
-format_record_typespec(Msg, Fields, Defs, AnRes, Opts,
+format_record_typespec(Msg, Fields, Defs, AnRes,
                        #t_env{mapping_and_unset=MappingAndUnset}=TEnv) ->
     MsgType = rename_msg_type(Msg, AnRes),
     case MappingAndUnset of
@@ -217,7 +217,7 @@ format_record_typespec(Msg, Fields, Defs, AnRes, Opts,
             ?f("-type ~p() :: #~p{}.~n", [MsgType, Msg]);
         #maps{} ->
             HFields = format_hfields(Msg, 7 + 1, Fields,
-                                     AnRes, Opts, Defs, TEnv),
+                                     AnRes, Defs, TEnv),
             BType = calc_keytype_override(Fields, TEnv),
             if BType == no_override ->
                     ?f("-type ~p() ::~n"
@@ -269,8 +269,8 @@ calc_keytype_override(_Fields, TEnv) ->
             end
     end.
 
-format_hfields(MsgName, Indent, Fields, AnRes, Opts, Defs, TEnv) ->
-    FieldInfos = analyze_field_infos(MsgName, Fields, AnRes, Opts, Defs, TEnv),
+format_hfields(MsgName, Indent, Fields, AnRes, Defs, TEnv) ->
+    FieldInfos = analyze_field_infos(MsgName, Fields, AnRes, Defs, TEnv),
     RenderedFieldTexts = render_field_infos(FieldInfos, Indent),
     Sep = "\n" ++ gpb_lib:indent(Indent, ""),
     gpb_lib:string_join(RenderedFieldTexts, Sep).
@@ -278,7 +278,7 @@ format_hfields(MsgName, Indent, Fields, AnRes, Opts, Defs, TEnv) ->
 %% --------------------------------------------------------------
 %% Collect info needed later for rendering
 %%
-analyze_field_infos(MsgName, Fields, AnRes, Opts, Defs, TEnv) ->
+analyze_field_infos(MsgName, Fields, AnRes, Defs, TEnv) ->
     FieldInfos0 = [#field_info{field=Field,
                                comment_chunks = []}
                    || Field <- Fields],
@@ -292,7 +292,7 @@ analyze_field_infos(MsgName, Fields, AnRes, Opts, Defs, TEnv) ->
        fun(FIs) -> apply_type_transforms(FIs, AnRes, TEnv) end,
        fun(FIs) -> augment_type_or_undefined(FIs, TEnv) end,
        fun(FIs) -> augment_field_name_strs(FIs) end,
-       fun(FIs) -> augment_default_values(FIs, Opts, Defs, TEnv) end,
+       fun(FIs) -> augment_default_values(FIs, AnRes, TEnv) end,
        fun(FIs) -> augment_type_sep(FIs, TEnv) end,
        fun(FIs) -> augment_out_commentation(FIs, TEnv) end,
        fun(FIs) -> augment_occurrence(FIs) end,
@@ -514,13 +514,13 @@ augment_field_name_strs(FieldInfos) ->
 
 %% Step:
 %% Set field default values (for use when generating records)
-augment_default_values(FieldInfos, Opts, Defs, TEnv) ->
+augment_default_values(FieldInfos, AnRes, TEnv) ->
     #t_env{mapping_and_unset = MappingAndUnset} = TEnv,
     case MappingAndUnset of
         records ->
             [case Field of
                  #?gpb_field{}=Field ->
-                     Default = record_field_default(Field, Opts, Defs, TEnv),
+                     Default = record_field_default(Field, AnRes, TEnv),
                      FI#field_info{default = Default};
                  #gpb_oneof{} ->
                      FI
@@ -529,7 +529,7 @@ augment_default_values(FieldInfos, Opts, Defs, TEnv) ->
         #natrecs{required_default=unset_value, unset_value=Undef} ->
             [case Field of
                  #?gpb_field{}=Field ->
-                     Default = record_field_default(Field, Opts, Defs, TEnv),
+                     Default = record_field_default(Field, AnRes, TEnv),
                      FI#field_info{default = Default};
                  #gpb_oneof{} ->
                      FI#field_info{default = ?f("~p", [Undef])}
@@ -540,7 +540,7 @@ augment_default_values(FieldInfos, Opts, Defs, TEnv) ->
                  #?gpb_field{occurrence=required}=Field ->
                      FI;
                  #?gpb_field{}=Field ->
-                     Default = record_field_default(Field, Opts, Defs, TEnv),
+                     Default = record_field_default(Field, AnRes, TEnv),
                      FI#field_info{default = Default};
                  #gpb_oneof{} ->
                      FI#field_info{default = ?f("~p", [Undef])}
@@ -553,7 +553,7 @@ augment_default_values(FieldInfos, Opts, Defs, TEnv) ->
 record_field_default(#?gpb_field{type=Type,
                                  occurrence=Occurence,
                                  opts=FOpts}=Field,
-                     Opts, Defs, TEnv) ->
+                     AnRes, TEnv) ->
     #t_env{mapping_and_unset = MappingAndUnset,
            map_type_fields = MapTypeFieldsRepr} = TEnv,
     case proplists:get_value(default, FOpts, '$no') of
@@ -566,7 +566,7 @@ record_field_default(#?gpb_field{type=Type,
                Occurence == repeated ->
                     "[]";
                Occurence == defaulty ->
-                    Default = gpb_lib:proto3_type_default(Type, Defs, Opts),
+                    Default = gpb_lib:proto3_type_default(Type, AnRes),
                     ?f("~p", [Default]);
                is_record(MappingAndUnset, natrecs) ->
                     #natrecs{unset_value=Undef} = MappingAndUnset,

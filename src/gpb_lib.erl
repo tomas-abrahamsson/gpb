@@ -99,8 +99,8 @@
 -export([is_target_major_version_at_least/2]).
 -export([target_has_nifs_directive/1]).
 -export([current_otp_release/0]).
--export([proto2_type_default/3]).
--export([proto3_type_default/3]).
+-export([proto2_type_default/2]).
+-export([proto3_type_default/2]).
 -export([get_maps_key_type_by_opts/1]).
 -export([json_by_opts/1]).
 -export([json_object_format_by_opts/1]).
@@ -987,22 +987,25 @@ is_digit(_) -> false.
 target_has_nifs_directive(Opts) ->
     is_target_major_version_at_least(25, Opts).
 
-proto2_type_default(Type, Defs, Opts) ->
-    type_default(Type, Defs, Opts, fun gpb:proto2_type_default/2).
+proto2_type_default(Type, AnRes) ->
+    type_default(Type, AnRes, fun gpb:proto2_type_default/2).
 
-proto3_type_default(Type, Defs, Opts) ->
-    type_default(Type, Defs, Opts, fun gpb:proto3_type_default/2).
+proto3_type_default(Type, AnRes) ->
+    type_default(Type, AnRes, fun gpb:proto3_type_default/2).
 
-type_default(Type, Defs, Opts, GetTypeDefault) ->
-    if Type == string ->
-            case get_strings_as_binaries_by_opts(Opts) of
-                true ->
-                    list_to_binary(GetTypeDefault(Type, Defs));
-                false ->
-                    GetTypeDefault(Type, Defs)
-            end;
-       Type /= string ->
-            GetTypeDefault(Type, Defs)
+type_default(Type,
+             #anres{enum_infos=EnumInfos, string_repr=StrRepr},
+             GetTypeDefault) ->
+    case Type of
+        string when StrRepr =:= binary ->
+            list_to_binary(GetTypeDefault(Type, []));
+        string when StrRepr =:= string ->
+            GetTypeDefault(Type, []);
+        {enum, EnumName} ->
+            #{EnumName := {Sym0, _V0}} = EnumInfos,
+            Sym0;
+        _ ->
+            GetTypeDefault(Type, [])
     end.
 
 get_maps_key_type_by_opts(Opts) ->
