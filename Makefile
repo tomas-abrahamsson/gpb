@@ -73,7 +73,7 @@ endif
 
 ## Check verbosity
 ifdef VERBOSE
-verbose_opt := verbose
+verbose_opt := verbose,{print_depth,1000}
 silencer    :=
 else
 verbose  :=
