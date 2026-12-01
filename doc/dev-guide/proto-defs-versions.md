@@ -205,7 +205,7 @@ rpc methods are a bit of a different story though: they now look like
 options in any other positions, which was not the case previously.
 
 Still in version 4, custom option names are not resolved, but instead
-preserved as they occor in the .proto file, though on erlang format.
+preserved as they occur in the .proto file, though on erlang format.
 
 The table below summarizes the option format versions.
 

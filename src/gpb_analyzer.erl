@@ -867,7 +867,7 @@ has_p3_opt_strings(Defs) ->
                   %% Consider only top-level fields, not inside oneof,
                   %% since these are handled as if required eg during encoding.
                   %% However, for oneof fields, occurrence is always optional;
-                  %% occurrence = defaulty can only occor for top-level fields.
+                  %% occurrence = defaulty can only occur for top-level fields.
                   if Type == string, Occ == defaulty ->
                           case lists:member(MsgName, P3Msgs) of
                               true -> throw(true);
