@@ -99,6 +99,7 @@
 -export([get_enum_macros_by_opts/1]).
 -export([is_target_major_version_at_least/2]).
 -export([target_has_nifs_directive/1]).
+-export(['target_has_base64:decode/2'/1]).
 -export([current_otp_release/0]).
 -export([proto2_type_default/2]).
 -export([proto3_type_default/2]).
@@ -993,6 +994,10 @@ is_digit(_) -> false.
 %% to do better.
 target_has_nifs_directive(Opts) ->
     is_target_major_version_at_least(25, Opts).
+
+%% The base64:decode/2 appeared in Erlang 26
+'target_has_base64:decode/2'(Opts) ->
+    is_target_major_version_at_least(26, Opts).
 
 proto2_type_default(Type, AnRes) ->
     type_default(Type, AnRes, fun gpb:proto2_type_default/2).

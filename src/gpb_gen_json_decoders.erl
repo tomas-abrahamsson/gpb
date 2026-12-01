@@ -1560,17 +1560,72 @@ format_json_type_helpers(Defs, #anres{used_types=UsedTypes}, Opts) ->
                          unicode:characters_to_list(S)
                  end)
        end || NeedStringType]],
-     [gpb_codegen:format_fn(
-        fj_bytes,
-        fun(S) when is_binary(S); is_list(S) ->
-                %% Convert any url-safe encoding to normal base64 encoding
-                B64 = <<<<if C =:= $- -> $+;
-                             C =:= $_ -> $/;
-                             true -> C
-                          end>>
-                        || <<C>> <= iolist_to_binary(S)>>,
-                base64:decode(B64)
-        end) || NeedBytesType]].
+     [case gpb_lib:'target_has_base64:decode/2'(Opts) of
+          true ->
+              [gpb_codegen:format_fn(
+                 fj_bytes,
+                 fun(S) when is_binary(S); is_list(S) ->
+                         Opts = case fj_get_base64_alhabet(S, undefined) of
+                                    standard ->
+                                        #{mode => standard, padding => false};
+                                    urlsafe ->
+                                        #{mode => urlsafe, padding => false}
+                                end,
+                         %% base64:decode allows whitespace, but protobuf
+                         %% does not. It also requires last bits before padding
+                         %% to be 0, but base64:decode does not (example: aw==
+                         %% versus ax==, the latter lands a bit in the padding)
+                         %%
+                         %% Neither base64:decode/2 nor protobuf accepts input
+                         %% to contain mixed standard and url-safe characters.
+                         base64:decode(S, Opts)
+                 end),
+               gpb_codegen:format_fn(
+                 fj_get_base64_alhabet,
+                 fun(<<C, Rest/bits>>, Curr) when C =:= $-; C =:= $_ ->
+                         if Curr =:= urlsafe -> call_self(Rest, Curr);
+                            Curr =:= undefined -> call_self(Rest, urlsafe);
+                            Curr =:= standard -> error(mixed_base64_alphabets)
+                         end;
+                    (<<C, Rest/bits>>, Curr) when C =:= $+; C =:= $/ ->
+                         if Curr =:= standard -> call_self(Rest, Curr);
+                            Curr =:= undefined -> call_self(Rest, standard);
+                            Curr =:= urlsafe -> error(mixed_base64_alphabets)
+                         end;
+                    (<<_, Rest/bits>>, Curr) ->
+                         call_self(Rest, Curr);
+                    (<<>>, Curr) ->
+                         if Curr =:= undefined -> standard;
+                            true -> Curr
+                         end
+                 end)];
+          false ->
+              [gpb_codegen:format_fn(
+                 fj_bytes,
+                 fun(S) when is_binary(S); is_list(S) ->
+                         %% Convert any url-safe encoding to normal base64
+                         %% encoding.% Should ideally only accept either
+                         %% standard or url-safe, not a mix.
+                         B64 = <<<<if C =:= $- -> $+;
+                                      C =:= $_ -> $/;
+                                      true -> C
+                                   end>>
+                                 || <<C>> <= iolist_to_binary(S)>>,
+                         base64:decode(fj_ensure_base64_padded(B64))
+                 end),
+               gpb_codegen:format_fn(
+                 fj_ensure_base64_padded,
+                 fun(B) ->
+                         Len = byte_size(B),
+                         RequiredLen = ((Len + 3) div 4) * 4,
+                         PadLen = RequiredLen - Len,
+                         if PadLen =:= 0 -> B;
+                            PadLen =:= 1 -> <<B/binary, "=">>;
+                            PadLen =:= 2 -> <<B/binary, "==">>;
+                            PadLen =:= 3 -> <<B/binary, "===">>
+                         end
+                 end)]
+      end || NeedBytesType]].
 
 
 mk_is_jstring_guard(Var, Opts) ->
