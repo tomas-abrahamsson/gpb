@@ -85,10 +85,11 @@ Code morphing
 
 There are many dimensions:
 - field pass method (as record or map fields, or as parameters)
-- generate for maps or records
+- generate for maps, records or native records
 - for maps: generate with unset optionals omitted (default) or
   with the value `undefined` (mostly due to historical reasons/mistakes)
 - for maps: oneof are tuples or separate keys (flat)
+- for native records: required fields may be without default
 - all the different protobuf field types
 - whether each field is repeated, optional or required
 
@@ -109,6 +110,8 @@ aspects into consideration:
 - for maps: generate with unset optionals omitted (default) or
   with the value `undefined` (mostly due to historical reasons/mistakes)
 - for maps: oneof are tuples or separate keys (flat)
+- for native records, the generated code sets elemeents in a tuple,
+  to be able to set fields without default value, one at a time
 
 This second step is done by the `gpb_codemorpher.erl`, which is called
 from the gpb_gen_decoders.
