@@ -287,14 +287,20 @@ various_types_test() ->
     #{<<"f">> := <<"abc">>} = M1:to_json({'StringMsg', ["a", [<<"b">>], $c]}),
     {'StringMsg', "abc"} = M1:from_json(#{<<"f">> => <<"abc">>}, 'StringMsg'),
     %% bytes: "standard base64 encoding with paddings.": (also accept iodata)
+    %% On decoding, both standard and URL-safe alphabet is allowed (but not
+    %% mixed). On decoding it is allowed to omit padding.
     #{<<"f">> := <<"AAECBA==">>} = M1:to_json({'BytesMsg', [0,1,2,4]}),
     #{<<"f">> := <<"AAECBA==">>} = M1:to_json({'BytesMsg', <<0,1,2,4>>}),
     #{<<"f">> := <<"AAECBA==">>} = M1:to_json({'BytesMsg', [0,<<1,2>>,4]}),
     {'BytesMsg', <<0,1,2,4>>} = M1:from_json(#{<<"f">> => <<"AAECBA==">>},
                                              'BytesMsg'),
-    {'BytesMsg', <<255>>} = M1:from_json(#{<<"f">> => <<"/+==">>}, %base64
+    {'BytesMsg', <<255>>} = M1:from_json(#{<<"f">> => <<"/+==">>}, % base64, std
                                          'BytesMsg'),
-    {'BytesMsg', <<255>>} = M1:from_json(#{<<"f">> => <<"_-==">>}, %base64
+    {'BytesMsg', <<255>>} = M1:from_json(#{<<"f">> => <<"/+">>}, % no padding
+                                         'BytesMsg'),
+    {'BytesMsg', <<255>>} = M1:from_json(#{<<"f">> => <<"_-==">>}, % URL-safe
+                                         'BytesMsg'),
+    {'BytesMsg', <<255>>} = M1:from_json(#{<<"f">> => <<"_-">>},
                                          'BytesMsg'),
     %% int32 to be encoded as integers
     #{<<"f">> := 10} = M1:to_json({'Int32Msg', 10}),
