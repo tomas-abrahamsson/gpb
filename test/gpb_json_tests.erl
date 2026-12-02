@@ -309,10 +309,22 @@ various_types_test() ->
     {'Int32Msg', 10}  = M1:from_json(#{<<"f">> => <<"10">>}, 'Int32Msg'),
     {'Int32Msg', -10} = M1:from_json(#{<<"f">> => -10}, 'Int32Msg'),
     {'Int32Msg', -10} = M1:from_json(#{<<"f">> => <<"-10">>}, 'Int32Msg'),
+    {'Int32Msg', 100} = M1:from_json(#{<<"f">> => 100.0}, 'Int32Msg'),
+    {'Int32Msg', 100} = M1:from_json(#{<<"f">> => <<"1e2">>}, 'Int32Msg'),
+    %% Check some other representations of integers see RFC 7159,
+    %% section 6 numbers for more details.
+    %% Leading "+" (only for integers) seems to be accepted by protobuf but
+    %% not by the RFC.
+    %% (Multiple) leading "0" (only for integers) seems to be accepted by
+    %% protobuf but not by the rfc.
     %% Check some other representations of integers: Leading 0 not to
     %% be treated as octal, and leading plus seems to be allowed
     {'Int32Msg', 377} = M1:from_json(#{<<"f">> => <<"0377">>}, 'Int32Msg'),
     {'Int32Msg', 10} = M1:from_json(#{<<"f">> => <<"+10">>}, 'Int32Msg'),
+    {'Int32Msg', 100} = M1:from_json(#{<<"f">> => <<"10000e-2">>}, 'Int32Msg'),
+    {'Int32Msg', 100} = M1:from_json(#{<<"f">> => <<"0.1e+3">>}, 'Int32Msg'),
+    {'Int32Msg', -100} = M1:from_json(#{<<"f">> => <<"-0.1e+3">>}, 'Int32Msg'),
+    {'Int32Msg', 100} = M1:from_json(#{<<"f">> => <<"+100">>}, 'Int32Msg'),
     %% int32 to be encoded as strings
     %% (presumably because max javascript int is often approx 2^53-1,
     %% although the json format as such does not have an explicit max)
@@ -321,6 +333,8 @@ various_types_test() ->
     #{<<"f">> := <<"-10">>} = M1:to_json({'Int64Msg', -10}),
     {'Int64Msg', 10}  = M1:from_json(#{<<"f">> => <<"10">>}, 'Int64Msg'),
     {'Int64Msg', -10} = M1:from_json(#{<<"f">> => <<"-10">>}, 'Int64Msg'),
+    {'Int64Msg', 100} = M1:from_json(#{<<"f">> => 100.0}, 'Int64Msg'),
+    {'Int64Msg', 100} = M1:from_json(#{<<"f">> => <<"1e2">>}, 'Int64Msg'),
     %% Float
     #{<<"f">> := 0.125}           = M1:to_json({'FloatMsg', 0.125}),
     #{<<"f">> := 10}              = M1:to_json({'FloatMsg', 10}),

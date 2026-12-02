@@ -100,6 +100,7 @@
 -export([is_target_major_version_at_least/2]).
 -export([target_has_nifs_directive/1]).
 -export(['target_has_base64:decode/2'/1]).
+-export(['target_has_is_integer/3'/1]).
 -export([current_otp_release/0]).
 -export([proto2_type_default/2]).
 -export([proto3_type_default/2]).
@@ -998,6 +999,10 @@ target_has_nifs_directive(Opts) ->
 %% The base64:decode/2 appeared in Erlang 26
 'target_has_base64:decode/2'(Opts) ->
     is_target_major_version_at_least(26, Opts).
+
+%% The auto-imported is_integer/3 guard/function appeared in Erlang 29
+'target_has_is_integer/3'(Opts) ->
+    is_target_major_version_at_least(29, Opts).
 
 proto2_type_default(Type, AnRes) ->
     type_default(Type, AnRes, fun gpb:proto2_type_default/2).
