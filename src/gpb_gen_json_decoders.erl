@@ -34,6 +34,14 @@
 -import(gpb_lib, [replace_term/2, replace_tree/2, replace_map_key/3,
                   splice_trees/2, repeat_clauses/2]).
 
+-define(I32_MIN, -2147483648). %%  2^32 - 1
+-define(I32_MAX, 2147483647).  %% -2^31
+-define(U32_MAX, 4294967296).  %%  2^31 - 1
+
+-define(I64_MIN, -9223372036854775808). %%  2^64 - 1
+-define(I64_MAX, 9223372036854775807).  %% -2^63
+-define(U64_MAX, 18446744073709551615). %%  2^63 - 1
+
 format_exports(Defs, Opts) ->
     DoNif = proplists:get_bool(nif, Opts),
     NoNif = not DoNif,
@@ -564,14 +572,18 @@ map_key_type_decode_expr(bool, JValueExpr, TrUserDataVar) ->
 type_decode_expr(Type, JValueExpr, TrUserDataVar) ->
     case Type of
         Int32 when Int32 == sint32;
-                   Int32 == int32;
-                   Int32 == uint32 ->
-            ?expr(fj_int('Var'),
+                   Int32 == int32 ->
+            ?expr(fj_int_i32('Var'),
+                  [replace_tree('Var', JValueExpr)]);
+        uint32 ->
+            ?expr(fj_int_u32('Var'),
                   [replace_tree('Var', JValueExpr)]);
         Int64 when Int64 == sint64;
-                   Int64 == int64;
-                   Int64 == uint64 ->
-            ?expr(fj_int('Var'),
+                   Int64 == int64 ->
+            ?expr(fj_int_i64('Var'),
+                  [replace_tree('Var', JValueExpr)]);
+        uint64 ->
+            ?expr(fj_int_u64('Var'),
                   [replace_tree('Var', JValueExpr)]);
         bool ->
             ?expr(fj_bool('Var'),
@@ -581,13 +593,17 @@ type_decode_expr(Type, JValueExpr, TrUserDataVar) ->
             ?expr('fj_enum_<EName>'('Var'),
                   [replace_tree('Var', JValueExpr),
                    replace_term('fj_enum_<EName>', DecodeEnumFn)]);
-        Int32 when Int32 == fixed32;
-                   Int32 == sfixed32 ->
-            ?expr(fj_int('Var'),
+        fixed32 ->
+            ?expr(fj_int_u32('Var'),
                   [replace_tree('Var', JValueExpr)]);
-        Int64 when Int64 == fixed64;
-                   Int64 == sfixed64 ->
-            ?expr(fj_int('Var'),
+        sfixed32 ->
+            ?expr(fj_int_i32('Var'),
+                  [replace_tree('Var', JValueExpr)]);
+        fixed64 ->
+            ?expr(fj_int_u64('Var'),
+                  [replace_tree('Var', JValueExpr)]);
+        sfixed64 ->
+            ?expr(fj_int_i64('Var'),
                   [replace_tree('Var', JValueExpr)]);
         Float when Float == float;
                    Float == double ->
@@ -1373,8 +1389,9 @@ fun_expr(FnName, Arity) ->
 
 %%% -- other helpers --
 format_json_type_helpers(Defs, #anres{used_types=UsedTypes}, Opts) ->
+    IsTypeUsed = fun(Type) -> gpb_lib:smember(Type, UsedTypes) end,
     StrBin = gpb_lib:get_strings_as_binaries_by_opts(Opts),
-    NeedIntType = lists:any(fun(T) -> gpb_lib:smember(T, UsedTypes) end,
+    NeedIntType = lists:any(IsTypeUsed,
                             [sint32, int32, uint32,
                              sint64, int64, uint64,
                              fixed32, sfixed32,
@@ -1388,21 +1405,68 @@ format_json_type_helpers(Defs, #anres{used_types=UsedTypes}, Opts) ->
                               [float, double]),
     NeedStringType = gpb_lib:smember(string, UsedTypes),
     NeedBytesType = gpb_lib:smember(bytes, UsedTypes),
-    [[[%% If the only integer would be in eg google.protobuf.Duration,
-       %% which has a specialized string format, then this function may
-       %% turn out unused.
-       gpb_lib:nowarn_unused_function(fj_int, 1),
+    [[begin
+          FnName = gpb_lib:mk_fn(fj_int, FnSuffix),
+          %% If the only integer would be in eg google.protobuf.Duration,
+          %% which has a specialized string format, then this function may
+          %% turn out unused.
+          [gpb_lib:nowarn_unused_function(FnName, 1),
+           gpb_codegen:format_fn(
+             FnName,
+             %% Leading plus and leading zeros are allowed by protobuf json if
+             %% the rest forms an integer (this is in contrast to the JSON
+             %% RFC7159). No octal representation is assumed by protobuf when
+             %% there's leading zeros.
+             %%
+             %% Also "[e]xponent notation (such as 1e2) is accepted in both
+             %% quoted and unquoted forms."
+             fun(N) when is_integer(N) ->
+                     fj_range_checked_int(N, 'Min', 'Max');
+                (F) when is_float(F) -> % as a float is also ok
+                     fj_range_checked_int(round(F), 'Min', 'Max');
+                (S) when is_binary(S) ->
+                     fj_range_checked_int(fj_str_to_int(S), 'Min', 'Max');
+                (S) when is_list(S) ->
+                     fj_range_checked_int(fj_str_to_int(list_to_binary(S)),
+                                          'Min', 'Max')
+             end,
+             [replace_term('Min', Min),
+              replace_term('Max', Max)])]
+      end
+      || {IntTypes, FnSuffix, Min, Max}
+             <- [{[sint32, int32, sfixed32], '_i32', ?I32_MIN, ?I32_MAX},
+                 {[uint32, fixed32],         '_u32',        0, ?U32_MAX},
+                 {[sint64, int64, sfixed64], '_i64', ?I64_MIN, ?I64_MAX},
+                 {[uint64, fixed64],         '_u64',        0, ?U64_MAX}],
+         lists:any(IsTypeUsed, IntTypes)],
+     [[gpb_lib:nowarn_unused_function(fj_str_to_int, 1),
        gpb_codegen:format_fn(
-        fj_int,
-        %% Leading zeros are not allowed according to RFC7159,
-        %% so no octal representation decoding or anything such is needed.
-        fun(N) when is_integer(N) ->
-                N;
-           (S) when is_binary(S) ->
-                list_to_integer(binary_to_list(S));
-           (S) when is_list(S) ->
-                list_to_integer(S)
-        end)] || NeedIntType],
+         fj_str_to_int,
+         fun(S) ->
+                 case fj_d_num2e(S, integer, <<>>) of
+                     N when is_integer(N) -> N;
+                     F when is_float(F) -> round(F)
+                 end
+         end),
+       gpb_lib:nowarn_unused_function(fj_range_checked_int, 3),
+       case gpb_lib:'target_has_is_integer/3'(Opts) of
+           true ->
+               gpb_codegen:format_fn(
+                 fj_range_checked_int,
+                 fun(N, Min, Max) when is_integer(N, Min, Max) ->
+                         N;
+                    (N, _, _) ->
+                         error({invalid_int_value, N})
+                 end);
+           false ->
+               gpb_codegen:format_fn(
+                 fj_range_checked_int,
+                 fun(N, Min, Max) when is_integer(N), Min =< N, N =< Max ->
+                         N;
+                    (N, _, _) ->
+                         error({invalid_int_value, N})
+                 end)
+       end] || NeedIntType],
      [[%% Avoid warning when messages contain only eg google.protobuf.Value,
        %% which is decoded specially.
        gpb_lib:nowarn_unused_function(fj_bool,1),
@@ -1498,53 +1562,57 @@ format_json_type_helpers(Defs, #anres{used_types=UsedTypes}, Opts) ->
                  end)]
       end
       || NeedEnumType],
-     [[%% float with helper
+     [[%% float
        gpb_lib:nowarn_unused_function(fj_float, 1),
        gpb_codegen:format_fn(
          fj_float,
          fun(N) when is_integer(N) -> float(N);
             (N) when is_float(N) -> N;
-            (S) when is_binary(S) -> call_self(binary_to_list(S));
-            ("NaN") -> nan;
-            ("Infinity") -> infinity;
-            ("-Infinity") -> '-infinity';
-            (S) when is_list(S) ->
-                 case fj_d_num2e(S, integer, "") of
-                     {integer, S2} -> float(list_to_integer(S2));
-                     {float, S2}   -> list_to_float(S2)
+            (S) when is_list(S) -> call_self(unicode:characters_to_binary(S));
+            (<<"NaN">>) -> nan;
+            (<<"Infinity">>) -> infinity;
+            (<<"-Infinity">>) -> '-infinity';
+            (B) when is_binary(B) ->
+                 case fj_d_num2e(B, integer, <<>>) of
+                     I when is_integer(I)  -> float(I);
+                     F when is_float(F) -> F
                  end
-         end),
+         end)] || NeedFloatType],
+     [[%% helper common for integers and floats
        gpb_lib:nowarn_unused_function(fj_d_num2e, 3),
        gpb_codegen:format_fn(
          fj_d_num2e,
-         fun("-"++Rest, St, Acc) ->
-                 call_self(Rest, St, "-" ++ Acc);
-            ("+"++Rest, St, ""=Acc) ->
+         fun(<<"-", Rest/binary>>, St, Acc) ->
+                 call_self(Rest, St, <<Acc/binary, "-">>);
+            (<<"+", Rest/binary>>, St, <<>> = Acc) ->
                  %% Ignore leading plus
                  call_self(Rest, St, Acc);
-            ([D | Rest], St, Acc) when $0 =< D, D =< $9 ->
-                 call_self(Rest, St, [D | Acc]);
-            ("."++_ = S, _, Acc) when Acc =:= ""; Acc =:= "-" ->
+            (<<D,  Rest/binary>>, St, Acc) when $0 =< D, D =< $9 ->
+                 call_self(Rest, St, <<Acc/binary, D>>);
+            (<<".", _/binary>> = B, _, Acc) when Acc =:= <<>>;
+                                                 Acc =:= <<"-">> ->
                  %% Initial leading decimal point: prepend a leading zero
                  %% and continue processing
-                 call_self(S, float, "0" ++ Acc);
-            ("."++[D|_] = S, _, Acc) when $0 =< D, D =< $9 ->
+                 call_self(B, float, <<Acc/binary, "0">>);
+            (<<".", D, _/binary>> = B, _, Acc) when $0 =< D, D =< $9 ->
                  %% A decimal point: the rest (if wellformed as per rfc 7159)
                  %% will be parseable as an erlang float
-                 {float, lists:reverse(Acc, S)};
-            ("."++Rest, _, Acc) ->
+                 binary_to_float(<<Acc/binary, B/binary>>);
+            (<<".", Rest/binary>>, _, Acc) ->
                  %% A decimal point followed by non-digit (exponent or
                  %% or end  of string): Turn "." into ".0" to make
                  %% it parseable as an Erlang float
-                 {float, lists:reverse(Acc, ".0" ++ Rest)};
-            ([E | _]=Rest, integer, Acc) when E == $e; E == $E ->
+                 binary_to_float(<<Acc/binary, ".0", Rest/binary>>);
+            (<<E, _/binary>> = Rest, integer, Acc) when E == $e; E == $E ->
                  %% Exponent: not preceded by a decimal point:
                  %% add ".0" before the exponent, and it will (if wellformed)
                  %% be parseable as an erlang float
-                 {float, lists:reverse(Acc, ".0"++Rest)};
-            ("", St, Acc) ->
-                 {St, lists:reverse(Acc)}
-         end)] || NeedFloatType],
+                 binary_to_float(<<Acc/binary, ".0", Rest/binary>>);
+            (<<>>, St, Acc) ->
+                 if St =:= float -> binary_to_float(Acc);
+                    St =:= integer -> binary_to_integer(Acc)
+                 end
+         end)] || (NeedFloatType orelse NeedIntType)],
      [[%% String
        case StrBin of
            true ->
