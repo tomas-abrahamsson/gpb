@@ -1091,8 +1091,18 @@ format_to_json_p3wellknown_field_mask(MsgName, MsgDef, AnRes, Opts) ->
                end
        end),
      gpb_codegen:format_fn(
+       %% For plain field _NAMES_, there's a special case when the field
+       %% name has one leading underscore: _field_name -> FieldName
+       %%
+       %% For field _MASKS_ in protobuf, the behaviour differs by version:
+       %%   probably up to (3.)21.12: fieldMask
+       %%   in at least    23.4       FieldMask
+       %% Go _field_mask -> FieldMask, let's hope this stays stable.
+       %%
        tj_lower_camel_case, %% Like CamelCase, but first letter is lower case
-       fun(S) ->
+       fun([$_ | _Rest]=S) ->
+               tj_camel_case(S, true);
+          (S) ->
                [C1 | Rest] = tj_camel_case(S, true),
                [tj_lower_case_letter(C1) | Rest]
        end),

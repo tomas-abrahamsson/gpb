@@ -1184,6 +1184,7 @@ p3wellknown_field_mask_test() ->
     J1 = #{F => <<"user.displayName,photo">>},
     J1 = M1:to_json(E1),
     E1 = M1:from_json(J1, 'Msg'),
+
     %% spurious commas
     {FieldMask, ["f", "g"]} = M1:from_json(<<"f,g">>, FieldMask),
     {FieldMask, ["f", "g"]} = M1:from_json(<<"f,,,g">>, FieldMask),
@@ -1198,7 +1199,13 @@ p3wellknown_field_mask_test() ->
     {FieldMask, ["d_n_name"]} = M1:from_json(<<"dNName">>, FieldMask),
     {FieldMask, ["d_abc_name"]} = M1:from_json(<<"dABCName">>, FieldMask),
     {FieldMask, ["d_name"]} = M1:from_json(<<"dNAME">>, FieldMask),
-    {FieldMask, ["dname"]} = M1:from_json(<<"DNAME">>, FieldMask),
+    {FieldMask, ["_dname"]} = M1:from_json(<<"DNAME">>, FieldMask),
+
+    %% UpperCamelCase should get a leading underscore
+    %% at least in protobuf 23.4 or later, maybe even earlier
+    [#{F := <<"FooBar">>} = M1:to_json({'Msg', {FieldMask, [Path]}})
+     || Path <- ["_foo_bar", "__foo_bar", "___foo_bar"]],
+
     unload_code(M1),
 
     %% Even with the option json_preserve_proto_field_names,
@@ -1213,20 +1220,31 @@ p3wellknown_field_mask_test() ->
 
 lower_camel_case_test() ->
     %% "Message field names are mapped to lowerCamelCase ..."
+    %% except when it starts with underscores, then it is CamelCase.
     Proto = "
        syntax=\"proto3\";
        message Msg {
           uint32 foo_bar = 1;
           uint32 some_other_32_value = 2;
+          uint32 _yet_another = 3;
+          uint32 __yet_another2 = 4;
+          uint32 ___yet_another3 = 5;
        }
        ",
     M1 = compile_iolist(Proto, [json]),
     #{<<"fooBar">> := 1,
-      <<"someOther32Value">> := 2} = M1:to_json({'Msg', 1, 2}),
+      <<"someOther32Value">> := 2,
+      %% CamelCase (not lowerCamelCase) when it starts with _<lower>
+      <<"YetAnother">> := 3,
+      <<"YetAnother2">> := 4,
+      <<"YetAnother3">> := 5} = M1:to_json({'Msg', 1, 2, 3, 4, 5}),
 
     %% Check decodable as both original field name and as lowerCamelCase
-    {'Msg', 1, _} = M1:from_json(#{<<"fooBar">> => 1}, 'Msg'),
-    {'Msg', 1, _} = M1:from_json(#{<<"foo_bar">> => 1}, 'Msg'),
+    {'Msg', 1, _, _, _, _} = M1:from_json(#{<<"fooBar">> => 1}, 'Msg'),
+    {'Msg', 1, _, _, _, _} = M1:from_json(#{<<"foo_bar">> => 1}, 'Msg'),
+    {'Msg', _, _, 3, _, _} = M1:from_json(#{<<"YetAnother">> => 3}, 'Msg'),
+    {'Msg', _, _, _, 4, _} = M1:from_json(#{<<"YetAnother2">> => 4}, 'Msg'),
+    {'Msg', _, _, _, _, 5} = M1:from_json(#{<<"YetAnother3">> => 5}, 'Msg'),
     unload_code(M1).
 
 preserve_proto_field_names_test() ->
@@ -1235,11 +1253,13 @@ preserve_proto_field_names_test() ->
        message Msg {
           uint32 foo_bar = 1;
           uint32 some_other_32_value = 2;
+          uint32 _yet_another = 3;
        }
        ",
     M1 = compile_iolist(Proto, [json, json_preserve_proto_field_names]),
     #{<<"foo_bar">> := 1,
-      <<"some_other_32_value">> := 2} = M1:to_json({'Msg', 1, 2}),
+      <<"some_other_32_value">> := 2,
+      <<"_yet_another">> := 3} = M1:to_json({'Msg', 1, 2, 3}),
     unload_code(M1).
 
 no_msgs_test() ->
@@ -1580,17 +1600,49 @@ field_names_and_defaults_proto() ->
     "
     syntax=\"proto3\";
     message IntMsg  { uint32 foo_bar_int = 1; };
+    // leading underscore(s) result in CamelCase instead of lowerCamelCase
+    message UMsg    { uint32 _foo_bar2 = 2;
+                      uint32 __foo_bar3 = 3;
+                      uint32 ___foo_bar4 = 4; };
     ".
 
 nif_field_names(features) -> [json, json_preserve_proto_field_names, proto3];
 nif_field_names(title) -> "field names".
 nif_field_names() ->
+    %% We'd like to verify that we behave the same as protobuf,
+    %% but this behaviour has changed over time.
+    %% Hopefully it has stabilized now, and we settle on doing the same
+    %% as the (currently) latest protobuf.
+    {ok, ProtocVersion} = gpb_compile_tests:cachingly_find_protoc_version(),
+    ExpectedCamelStyleForInitialUnderscored =
+        %% Unfortunately don't know exact versions the change happned,
+        %% only  that at least in this version it behaves like this.
+        if ProtocVersion >= [34,0] -> 'CamelCase';
+           ProtocVersion >= [23,0] -> lowerCamelCase;
+           true                    -> 'CamelCase'
+        end,
+
     Msg1 = {'IntMsg', 1},
+    Msg2 = {'UMsg', 2, 3, 4},
     nif_to_from_json_aux(
       dont_save,
       field_names_and_defaults_proto(),
-      fun(NifM, _ErlM) ->
+      fun(NifM, ErlM) ->
               #{<<"fooBarInt">> :=  _} = json_decode(NifM:to_json(Msg1)),
+              case ExpectedCamelStyleForInitialUnderscored of
+                  'CamelCase' ->
+                      #{<<"FooBar2">> := _,
+                        <<"FooBar3">> := _,
+                        <<"FooBar4">> := _} = json_decode(NifM:to_json(Msg2));
+                  lowerCamelCase ->
+                      #{<<"fooBar2">> := _,
+                        <<"fooBar3">> := _,
+                        <<"fooBar4">> := _} = json_decode(NifM:to_json(Msg2))
+              end,
+              %% Let's behave like the (currently) latest protobuf
+              #{<<"FooBar2">> := _,
+                <<"FooBar3">> := _,
+                <<"FooBar4">> := _} = ErlM:to_json(Msg2),
               ok
       end,
       [json]),
@@ -1599,6 +1651,9 @@ nif_field_names() ->
       field_names_and_defaults_proto(),
       fun(NifM, _ErlM) ->
               #{<<"foo_bar_int">> :=  _} = json_decode(NifM:to_json(Msg1)),
+              #{<<"_foo_bar2">> := _,
+                <<"__foo_bar3">> :=  _,
+                <<"___foo_bar4">> :=  _} = json_decode(NifM:to_json(Msg2)),
               ok
       end,
       [json, json_preserve_proto_field_names]).
@@ -1806,25 +1861,69 @@ nif_p3wellknown_field_mask(features) ->
 nif_p3wellknown_field_mask(title) ->
     "wellknown FieldMask".
 nif_p3wellknown_field_mask() ->
+    %% We'd like to verify that we behave the same as protobuf,
+    %% but this behaviour has changed over time.
+    %% Hopefully it has stabilized now, and we settle on doing the same
+    %% as the (currently) latest protobuf.
+    {ok, ProtocVersion} = gpb_compile_tests:cachingly_find_protoc_version(),
+    ExpectedCamelStyleForInitialUnderscored =
+        %% Unfortunately don't know exact versions the change happned,
+        %% only that at least in those versions it behaves like this.
+        if ProtocVersion >= [34,0] -> 'CamelCase';
+           ProtocVersion >= [23,0] -> 'CamelCase';
+           true                    -> lowerCamelCase
+        end,
+
     nif_to_from_json_aux(
       dont_save,
       p3wellknown_field_mask_proto(),
       fun(NifM, ErlM) ->
-              JsonText = <<"{\"f\":\"fooBar\"}">>,
-              JMsg = json_decode(JsonText),
+              LowerCamelJsonText = <<"{\"f\":\"fooBar\"}">>,
+              LowerCamelJsonMsg = json_decode(LowerCamelJsonText),
               EMsg = {'Msg', {'google.protobuf.FieldMask', ["foo_bar"]}},
 
-              EMsg = NifM:from_json(JsonText, 'Msg'),
-              EMsg = ErlM:from_json(json_decode(JsonText), 'Msg'),
+              EMsg = NifM:from_json(LowerCamelJsonText, 'Msg'),
+              EMsg = ErlM:from_json(LowerCamelJsonMsg, 'Msg'),
 
-              JMsg = json_decode(NifM:to_json(EMsg, 'Msg')),
-              JMsg = ErlM:to_json(EMsg, 'Msg'),
+              LowerCamelJsonMsg = json_decode(NifM:to_json(EMsg, 'Msg')),
+              LowerCamelJsonMsg = ErlM:to_json(EMsg, 'Msg'),
 
-              %% one or more leading underscores also map to fooBar
+              %%
+              %% Leading underscores
+              %%
+
+              UpperCamelJsonText = <<"{\"f\":\"FooBar\"}">>,
+              UpperCamelJsonMsg = json_decode(UpperCamelJsonText),
+              UscoreEMsg = {'Msg', {'google.protobuf.FieldMask', ["_foo_bar"]}},
+              case ExpectedCamelStyleForInitialUnderscored of
+                  'CamelCase' ->
+                      ?assertEqual(UscoreEMsg,
+                                   NifM:from_json(UpperCamelJsonText, 'Msg'),
+                                   #{protoc_version => ProtocVersion});
+                  lowerCamelCase ->
+                      ?assertEqual(EMsg,
+                                   NifM:from_json(UpperCamelJsonText, 'Msg'),
+                                   #{protoc_version => ProtocVersion})
+              end,
+              %% For the Erlang code: always to _foo_bar:
+              UscoreEMsg = ErlM:from_json(UpperCamelJsonMsg,'Msg'),
+
               [begin
                    Msg = {'Msg', {'google.protobuf.FieldMask', [Path]}},
-                   JMsg = json_decode(NifM:to_json(Msg, 'Msg')),
-                   JMsg = ErlM:to_json(Msg, 'Msg')
+                   %% protobuf: One or more leading underscores maps to FooBar
+                   %% or fooBar depending on version
+                   ExpectedJMsg =
+                       case ExpectedCamelStyleForInitialUnderscored of
+                           'CamelCase'    -> UpperCamelJsonMsg;
+                           lowerCamelCase -> LowerCamelJsonMsg
+                       end,
+                   ?assertEqual(ExpectedJMsg,
+                                json_decode(NifM:to_json(Msg, 'Msg')),
+                                #{path => Path,
+                                  protoc_version => ProtocVersion}),
+
+                   %% For the Erlang code: always to FooBar:
+                   UpperCamelJsonMsg = ErlM:to_json(Msg, 'Msg')
                end
                || Path <- ["_foo_bar",
                            "__foo_bar",

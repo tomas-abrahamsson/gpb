@@ -53,6 +53,8 @@
 -export([check_protoc_can_do_mapfields/0]).
 -export([check_protoc_can_do_proto3/0]).
 -export([check_protoc_can_do_json/0]).
+-export([cachingly_find_protoc_version/0]).
+-export([find_protoc_version/0]).
 
 %% internally used
 -export([main_in_separate_vm/1]).

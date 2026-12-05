@@ -1265,10 +1265,19 @@ format_p3wellknown_field_mask_decoder(MsgName, MsgDef, AnRes, Opts) ->
                fj_unlcc(S, i, "")
        end),
      gpb_codegen:format_fn(
+       %% For plain field _NAMES_, there's a special case when the field
+       %% name has one leading underscore: _field_name -> FieldName.
+       %%
+       %% For field _MASKS_ in protobuf, the behaviour differs by version:
+       %%   probably up to (3.)21.12: fieldMask
+       %%   in at least    23.4       FieldMask
+       %% Go FieldMask -> _field_mask, let's hope this stays stable.
        fj_unlcc,
        fun([U | Tl], State, Acc) when $A =< U, U =< $Z ->
                if State =:= l, hd(Acc) =/= $_ ->
                        call_self(Tl, u, [fj_lowercase(U), $_ | Acc]);
+                  State =:= i, Acc == "" ->
+                       call_self(Tl, u, [fj_lowercase(U), $_]);
                   true ->
                        call_self(Tl, u, [fj_lowercase(U) | Acc])
                end;
