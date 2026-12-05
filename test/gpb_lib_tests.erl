@@ -24,6 +24,8 @@
 -endif.
 -include_lib("eunit/include/eunit.hrl").
 
+-include("../include/gpb.hrl").
+
 file_msg_format_opts_test() ->
     [?assertEqual(Expected,
                   gpb_lib:get_mapping_by_opts(
@@ -156,6 +158,17 @@ eval_formatted(Str) ->
     {ok, Tokens, _End} = erl_scan:string(Str ++ ".", 1),
     {ok, Term} = erl_parse:parse_term(Tokens),
     Term.
+
+get_field_json_name_test() ->
+    %% This seems to be how the protobuf handles the json field name
+    "fieldName3" = get_name_aux('field_name3'),
+    "FieldName3" = get_name_aux('_field_name3'),
+    "fieldName3" = get_name_aux('__field_name3'),
+    "fieldName3" = get_name_aux('___field_name3'),
+    ok.
+
+get_name_aux(ErlFieldName) ->
+    gpb_lib:get_field_json_name(#?gpb_field{name=ErlFieldName, opts=[]}).
 
 snake_case_test() ->
     [?assertEqual(Expected, gpb_lib:snake_case(Input), {input_is, Input})

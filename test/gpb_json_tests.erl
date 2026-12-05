@@ -1180,6 +1180,7 @@ p3wellknown_field_mask_test() ->
     J1 = #{F => <<"user.displayName,photo">>},
     J1 = M1:to_json(E1),
     E1 = M1:from_json(J1, 'F'),
+
     %% spurious commas
     {FieldMask, ["f", "g"]} = M1:from_json(<<"f,g">>, FieldMask),
     {FieldMask, ["f", "g"]} = M1:from_json(<<"f,,,g">>, FieldMask),
@@ -1195,6 +1196,7 @@ p3wellknown_field_mask_test() ->
     {FieldMask, ["d_abc_name"]} = M1:from_json(<<"dABCName">>, FieldMask),
     {FieldMask, ["d_name"]} = M1:from_json(<<"dNAME">>, FieldMask),
     {FieldMask, ["dname"]} = M1:from_json(<<"DNAME">>, FieldMask),
+
     unload_code(M1),
 
     %% Even with the option json_preserve_proto_field_names,
@@ -1214,15 +1216,19 @@ lower_camel_case_test() ->
        message Msg {
           uint32 foo_bar = 1;
           uint32 some_other_32_value = 2;
+          uint32 _yet_another = 3;
        }
        ",
     M1 = compile_iolist(Proto, [json]),
     #{<<"fooBar">> := 1,
-      <<"someOther32Value">> := 2} = M1:to_json({'Msg', 1, 2}),
+      <<"someOther32Value">> := 2,
+      %% CamelCase (not lowerCamelCase) when it starts with _<lower>
+      <<"YetAnother">> := 3} = M1:to_json({'Msg', 1, 2, 3}),
 
     %% Check decodable as both original field name and as lowerCamelCase
-    {'Msg', 1, _} = M1:from_json(#{<<"fooBar">> => 1}, 'Msg'),
-    {'Msg', 1, _} = M1:from_json(#{<<"foo_bar">> => 1}, 'Msg'),
+    {'Msg', 1, _, _} = M1:from_json(#{<<"fooBar">> => 1}, 'Msg'),
+    {'Msg', 1, _, _} = M1:from_json(#{<<"foo_bar">> => 1}, 'Msg'),
+    {'Msg', _, _, 5} = M1:from_json(#{<<"YetAnother">> => 5}, 'Msg'),
     unload_code(M1).
 
 preserve_proto_field_names_test() ->
@@ -1231,11 +1237,13 @@ preserve_proto_field_names_test() ->
        message Msg {
           uint32 foo_bar = 1;
           uint32 some_other_32_value = 2;
+          uint32 _yet_another = 3;
        }
        ",
     M1 = compile_iolist(Proto, [json, json_preserve_proto_field_names]),
     #{<<"foo_bar">> := 1,
-      <<"some_other_32_value">> := 2} = M1:to_json({'Msg', 1, 2}),
+      <<"some_other_32_value">> := 2,
+      <<"_yet_another">> := 3} = M1:to_json({'Msg', 1, 2, 3}),
     unload_code(M1).
 
 no_msgs_test() ->

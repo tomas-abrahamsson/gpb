@@ -359,7 +359,12 @@ flatten_oneof_fields([]) ->
 get_field_json_name(#?gpb_field{name=FName, opts=Opts}) ->
     case proplists:get_value(json_name, Opts) of
         undefined ->
-            lower_camel_case(atom_to_list(FName));
+            case atom_to_list(FName) of
+                [$_, LowerChar | _] = S when $a =< LowerChar, LowerChar =< $z ->
+                    camel_case(S);
+                S ->
+                    lower_camel_case(S)
+            end;
         Name when is_list(Name) ->
             Name
     end.

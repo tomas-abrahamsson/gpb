@@ -1093,6 +1093,11 @@ format_to_json_p3wellknown_field_mask(MsgName, MsgDef, AnRes, Opts) ->
      gpb_codegen:format_fn(
        tj_lower_camel_case, %% Like CamelCase, but first letter is lower case
        fun(S) ->
+               %% For plain field names, there's a special case when the field
+               %% name has one leading underscore: _field_name -> FieldName
+               %% but that does not seem to hold for filed masks.
+               %% Tried protoc 3.21.12. Just do plain lowerCamelCase.
+               %%
                [C1 | Rest] = tj_camel_case(S, true),
                [tj_lower_case_letter(C1) | Rest]
        end),

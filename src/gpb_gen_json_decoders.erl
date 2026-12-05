@@ -1262,6 +1262,11 @@ format_p3wellknown_field_mask_decoder(MsgName, MsgDef, AnRes, Opts) ->
      gpb_codegen:format_fn(
        fj_unlower_camel_case,
        fun(S) ->
+               %% For plain field names, there's a special case when the field
+               %% name has one leading underscore: _field_name -> FieldName
+               %% but that does not seem to hold for filed masks.
+               %% Tried protoc 3.21.12. Just do plain lowerCamelCase.
+               %%
                fj_unlcc(S, i, "")
        end),
      gpb_codegen:format_fn(
