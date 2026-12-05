@@ -991,6 +991,26 @@ p3wellknown_wrappers_test() ->
     %% done
     unload_code(M1).
 
+repeated_p3wellknown_wrapper_test() ->
+    Proto = "
+        syntax='proto3';
+        import 'google/protobuf/wrappers.proto';
+        message B { repeated google.protobuf.BoolValue f = 1; }
+        ",
+    M1 = compile_protos([{"<gen>.proto", Proto}],
+                        [use_packages, json]),
+    E1 = {'B', []},
+    J1 = M1:to_json(E1),
+    E1 = M1:from_json(J1, 'B'),
+
+    E2 = {'B', [{'google.protobuf.BoolValue', true},
+                {'google.protobuf.BoolValue', false}]},
+    J2 = M1:to_json(E2),
+    #{<<"f">> := [true, false]} = J2,
+    E2 = M1:from_json(J2, 'B'),
+
+    unload_code(M1).
+
 p3wellknown_null_value_test() ->
     Proto = "
         syntax='proto3';

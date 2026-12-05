@@ -247,19 +247,25 @@ defaultify_p3wellknowns(InitExprs, MsgDef, FieldInfos, TrUserDataVar) ->
     %%   #{f3 => #{value => 0}}
     %% Ie for wrappers (at least), special handling for
     %% omitted values is needed.
+    %%
+    %% However for wellknown that are repeated, then don't add any special
+    %% handling at this level
     kunzip(
       lists:map(
-        fun({{FName, InitExpr, Occ}, #?gpb_field{type={msg,MsgName}}}) ->
+        fun({{FName, InitExpr, AugOcc},
+             #?gpb_field{type={msg,MsgName}, occurrence=FOccurrence}}) ->
                 case lists:member(MsgName, p3wellknown_wrappers()) of
-                    true ->
+                    true when FOccurrence =/= repeated ->
                         FnNameDefault = gpb_lib:mk_fn(fj_default_, MsgName),
                         InitExpr2 = mk_call(FnNameDefault, [TrUserDataVar]),
                         {FName, InitExpr2, needed};
+                    true when FOccurrence =:= repeated ->
+                        {FName, InitExpr, AugOcc};
                     false ->
-                        {FName, InitExpr, Occ}
+                        {FName, InitExpr, AugOcc}
                 end;
-           ({{FName, InitExpr, Occ}, _Field}) ->
-                {FName, InitExpr, Occ}
+           ({{FName, InitExpr, AugOcc}, _Field}) ->
+                {FName, InitExpr, AugOcc}
         end,
         lists:zip(kzip(InitExprs, FieldInfos), MsgDef))).
 
