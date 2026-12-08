@@ -1016,6 +1016,7 @@ p3wellknown_null_value_proto() ->
      syntax='proto3';
      import 'google/protobuf/struct.proto';
      message Msg { google.protobuf.NullValue f = 1; }
+     message RMsg { repeated google.protobuf.NullValue f = 1; }
     ".
 
 p3wellknown_null_value_test() ->
@@ -1029,6 +1030,16 @@ p3wellknown_null_value_test() ->
     E1 = M1:from_json(#{F => 0}, 'Msg'),
     E1 = M1:from_json(#{F => 0.0}, 'Msg'),
     E1 = M1:from_json(#{F => <<>>}, 'Msg'),
+
+    RE1 = {'RMsg', []},
+    RJ1 = M1:to_json(RE1),
+    RE1 = M1:from_json(RJ1, 'RMsg'),
+
+    RE2 = {'RMsg', ['NULL_VALUE', 'NULL_VALUE']},
+    RJ2 = M1:to_json(RE2),
+    #{<<"f">> := [null, null]} = RJ2,
+    RE2 = M1:from_json(RJ2, 'RMsg'),
+
     unload_code(M1).
 
 p3wellknown_struct_list_value_test() ->
@@ -1871,6 +1882,19 @@ nif_p3wellknown_null_value() ->
                                   ouptut => JMsgNif}})
               end,
               JMsg = ErlM:to_json(EMsg, 'Msg'),
+
+              %% Now a message, RMsg, with a repated NullValue field.
+              %%
+              RJsonText = <<"{\"f\":[null,null]}">>,
+              RJMsg = json_decode(RJsonText),
+              REMsg = {'RMsg', ['NULL_VALUE','NULL_VALUE']},
+
+              REMsg = NifM:from_json(RJsonText, 'RMsg'),
+              REMsg = ErlM:from_json(json_decode(RJsonText), 'RMsg'),
+
+              RJMsg = json_decode(NifM:to_json(REMsg, 'RMsg')),
+              RJMsg = ErlM:to_json(REMsg, 'RMsg'),
+
               ok
       end,
       [json, use_packages]),
@@ -2068,7 +2092,7 @@ jd_obj(S, Acc) ->
 
 jd_array(S, Acc) ->
     case jd(S) of
-        {Elem, ","++Rest} -> jd_obj(sp(Rest), [Elem | Acc]);
+        {Elem, ","++Rest} -> jd_array(sp(Rest), [Elem | Acc]);
         {Elem, "]"++Rest} -> {lists:reverse([Elem | Acc]), sp(Rest)}
     end.
 

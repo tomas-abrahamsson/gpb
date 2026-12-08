@@ -358,8 +358,9 @@ mk_check_null_decode_value_update_field_expr(
   JValueExpr, EMsgVar, TrUserDataVar,
   AnRes, Opts) ->
     JNull = gpb_lib:json_null(Opts),
+    OccurrenceOrMapfield = occurrence_or_mapfield(Occurrence, Type),
     DecExpr =
-        case occurrence_or_mapfield(Occurrence, Type) of
+        case OccurrenceOrMapfield of
             optional -> type_decode_expr(Type, JValueExpr, TrUserDataVar);
             defaulty -> type_decode_expr(Type, JValueExpr, TrUserDataVar);
             required -> type_decode_expr(Type, JValueExpr, TrUserDataVar);
@@ -368,7 +369,9 @@ mk_check_null_decode_value_update_field_expr(
             mapfield -> mapfield_decode_expr(MsgName, Field, JValueExpr,
                                              TrUserDataVar, AnRes)
         end,
-    if Type =:= {enum,'google.protobuf.NullValue'} ->
+    if Type =:= {enum,'google.protobuf.NullValue'},
+       OccurrenceOrMapfield =/= repeated,
+       OccurrenceOrMapfield =/= mapfield ->
             %% libprotobuf decodes to the enum for null, 0, 0.0 and for
             %% any string, but neither for booleans nor arrays nor the empty
             %% object. For other numbers, it is treated as if the field
