@@ -1029,6 +1029,25 @@ p3wellknown_null_value_test() ->
     E1 = M1:from_json(#{F => <<>>}, 'N'),
     unload_code(M1).
 
+repeated_p3wellknown_null_test() ->
+    Proto = "
+        syntax='proto3';
+        import 'google/protobuf/struct.proto';
+        message RN { repeated google.protobuf.NullValue f = 1; }
+        ",
+    M1 = compile_protos([{"<gen>.proto", Proto}],
+                        [use_packages, json]),
+    E1 = {'RN', []},
+    J1 = M1:to_json(E1),
+    E1 = M1:from_json(J1, 'RN'),
+
+    E2 = {'RN', ['NULL_VALUE', 'NULL_VALUE']},
+    J2 = M1:to_json(E2),
+    #{<<"f">> := [null, null]} = J2,
+    E2 = M1:from_json(J2, 'RN'),
+
+    unload_code(M1).
+
 p3wellknown_struct_list_value_test() ->
     Proto = "
         syntax='proto3';
