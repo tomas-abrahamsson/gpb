@@ -419,11 +419,14 @@ compile_proto_get_written_files(Mod, Proto, Opts) ->
     ok = gpb_compile:string(
            Mod,
            Proto,
-           Opts ++ [{file_op,
-                     [{write_file, fun(FName, Data) ->
-                                           Tc ! {file_write, FName, Data},
-                                           ok
-                                   end}]}]),
+           gpb_compile_tests:ensure_default_file_op_opts(
+             Opts ++
+                 [{file_op_write_file,
+                   fun(FName, Data) ->
+                           BaseName = filename:basename(FName),
+                           Tc ! {file_write, BaseName, Data},
+                           ok
+                   end}])),
     maps:from_list(collect_files_written()).
 
 filename_extensions(Collected) ->

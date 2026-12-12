@@ -4964,16 +4964,17 @@ possibly_write_file(_FileName, '$not_generated', _Opts) ->
     ok.
 
 file_op(FnName, Args, Opts) ->
-    case proplists:get_value(file_op, Opts) of
+    FileOpOptName= case FnName of
+                       read_file      -> file_op_read_file;
+                       read_file_info -> file_op_read_file_info;
+                       write_file     -> file_op_write_file;
+                       get_cwd        -> file_op_get_cwd
+                   end,
+    case proplists:get_value(FileOpOptName, Opts) of
         undefined ->
             apply(file, FnName, Args);
-        Ops ->
-            case proplists:get_value(FnName, Ops) of
-                undefined ->
-                    apply(file, FnName, Args);
-                Fn ->
-                    apply(Fn, Args)
-            end
+        Fn when is_function(Fn) ->
+            apply(Fn, Args)
     end.
 
 possibly_probe_defs(Defs, Opts) ->

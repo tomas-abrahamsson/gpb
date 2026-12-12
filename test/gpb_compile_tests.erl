@@ -32,6 +32,15 @@
 -export([compile_erl_iolist/1]).
 -export([unload_code/1]).
 
+%% Mocking file operations
+-export([ensure_default_file_op_opts/1]).
+-export([default_file_op_opts/0]).
+-export([ensure_file_writing_stubbed_opts/1]).
+-export([default_file_op_read_file_info/0]).
+-export([default_file_op_read_file/0]).
+-export([default_file_op_write_file/0]).
+-export([default_file_op_get_cwd/0]).
+
 %% NIF related
 -export([nif_tests_check_prerequisites/1]).
 -export([check_nif_features_supported/2]).
@@ -100,9 +109,10 @@ parses_non_importing_file_test() ->
                  ["message Msg { required uint32 field1 = 1; }\n"]),
     ok = gpb_compile:file(
            "X.proto",
-           [mk_fileop_opt([{read_file, fun(_) -> {ok, Contents} end}]),
+           [{file_op_read_file, fun(_) -> {ok, Contents} end},
             mk_defs_probe_sender_opt(self()),
-            {i,"."}]),
+            {i,"."}
+            | default_file_op_opts()]),
     [{{msg,'Msg'},_}] = receive_filter_sort_msgs_defs().
 
 
@@ -114,11 +124,15 @@ parses_importing_file_test() ->
                   ["message Y { required uint32 f1 = 1; }\n"]),
     ok = gpb_compile:file(
            "X.proto",
-           [mk_fileop_opt([{read_file, fun("X.proto") -> {ok, ContentsX};
-                                          ("Y.proto") -> {ok, ContentsY}
-                                       end}]),
+           [{file_op_read_file, fun(FileName) ->
+                                        case filename:basename(FileName) of
+                                            "X.proto" -> {ok, ContentsX};
+                                            "Y.proto" -> {ok, ContentsY}
+                                        end
+                                end},
             mk_defs_probe_sender_opt(self()),
-            {i,"."}]),
+            {i,"."}
+            | default_file_op_opts()]),
     [{{msg,'X'},_}, {{msg,'Y'},_}] = receive_filter_sort_msgs_defs().
 
 
@@ -129,21 +143,22 @@ import_fetcher_test() ->
                    "message X { required Y f1 = 1; }\n"]),
     ContentsY = iolist_to_binary(
                   ["message Y { required uint32 f1 = 1; }\n"]),
-    FileReadOpt = mk_fileop_opt([{read_file,
-                                  fun("X.proto") ->
-                                          Master ! {read,"X.proto"},
-                                          {ok, ContentsX};
-                                     ("Y.proto") ->
-                                          Master ! {read,"Y.proto"},
-                                          {ok, ContentsY}
-                                  end}]),
+    FileReadOpt = [{file_op_read_file,
+                    fun(FileName) ->
+                            BaseName = filename:basename(FileName),
+                            Master ! {read, BaseName},
+                            case BaseName of
+                                "X.proto" -> {ok, ContentsX};
+                                "Y.proto" -> {ok, ContentsY}
+                            end
+                    end}],
     %% Importer returns `from_file'
     ok = gpb_compile:file(
            "X.proto",
            [{import_fetcher, fun(F) -> Master ! {redir_to_file,F},
                                        from_file
                              end},
-            FileReadOpt, {i,"."}]),
+            FileReadOpt, {i,"."} | default_file_op_opts()]),
     [{read,"X.proto"},
      {redir_to_file,"Y.proto"},
      {read,"Y.proto"}] = flush_msgs(),
@@ -159,7 +174,7 @@ import_fetcher_test() ->
                                                 "Y.proto" -> ContentsY
                                             end)}
                              end},
-            FileReadOpt, {i,"."}]),
+            FileReadOpt, {i,"."} | default_file_op_opts()]),
     [{read,"X.proto"},
      {fetched,"Y.proto"}] = flush_msgs(),
 
@@ -173,12 +188,12 @@ import_fetcher_test() ->
                                         "Y.proto" -> {error,reason_for_y}
                                     end
                             end},
-           FileReadOpt, {i,"."}]),
+           FileReadOpt, {i,"."} | default_file_op_opts()]),
 
     %% Make sure we've flushed every message, synchronously
     ok = gpb_compile:string(x, binary_to_list(ContentsY),
                             [mk_defs_probe_sender_opt(self()),
-                             mk_fileop_opt([])]),
+                             default_file_op_opts()]),
     [_|_] = receive_filter_sort_msgs_defs(),
     flush_msgs(),
     ok.
@@ -208,7 +223,8 @@ several_imports_with_fetcher_test() ->
                            [to_proto_defs,
                             return_errors, return_warnings,
                             {import_fetcher, Fetcher},
-                            {proto_defs_version, Vsn}]),
+                            {proto_defs_version, Vsn}
+                            | default_file_op_opts()]),
     ["a.proto", "b.proto", "c.proto"] =
         [Full || {file, {_BaseSansExt, Full}} <- Defs],
     ok.
@@ -218,10 +234,11 @@ parses_file_to_binary_test() ->
     {ok, 'X', Code, []} =
         gpb_compile:file(
           "X.proto",
-          [mk_fileop_opt([{read_file, fun(_) -> {ok, Contents} end}]),
+          [{file_op_read_file, fun(_) -> {ok, Contents} end},
            mk_defs_probe_sender_opt(self()),
            {i,"."},
-           binary, return_warnings]),
+           binary, return_warnings
+           | default_file_op_opts()]),
     true = is_binary(Code),
     [{{msg,'Msg'},_}] = receive_filter_sort_msgs_defs().
 
@@ -234,9 +251,10 @@ parses_file_to_msg_defs_test() ->
           {{msg,'Msg'},[#?gpb_field{}]}]=MsgDefs} =
         gpb_compile:file(
           "X.proto",
-          [mk_fileop_opt([{read_file, fun(_) -> {ok, Contents} end}]),
+          [{file_op_read_file, fun(_) -> {ok, Contents} end},
            {i,"."},
-           to_proto_defs, report_warnings]),
+           to_proto_defs, report_warnings
+           | default_file_op_opts()]),
     %% Check that the returned msgdefs are usable
     M = compile_defs(MsgDefs),
     ?assertMatch(<<_/binary>>, M:encode_msg({'Msg',33})),
@@ -312,12 +330,15 @@ epb_compatibility_opt_implies_pb_modsuffix_test() ->
     T = self(),
     ok = gpb_compile:file(
            "X.proto",
-           [mk_fileop_opt([{read_file, fun(_) -> {ok, Contents} end},
-                           {write_file, fun(Nm, _) -> T ! {file_name, Nm},
-                                                      ok
-                                        end}]),
+           [{file_op_read_file, fun(_) -> {ok, Contents} end},
+            {file_op_write_file, fun(Nm, _) ->
+                                         Base = filename:basename(Nm),
+                                         T ! {file_name, Base},
+                                         ok
+                                 end},
             {i,"."},
-            epb_compatibility]),
+            epb_compatibility
+            | default_file_op_opts()]),
     ["X_pb.erl", "X_pb.hrl"] =
         lists:sort([receive {file_name, Nm1} -> Nm1 end,
                     receive {file_name, Nm2} -> Nm2 end]).
@@ -326,10 +347,11 @@ epb_compatibility_opt_implies_msg_name_to_lower_test() ->
     Contents = <<"message SomeMsg { required uint32 f = 1; }\n">>,
     ok = gpb_compile:file(
            "X.proto",
-           [mk_fileop_opt([{read_file, fun(_) -> {ok, Contents} end}]),
+           [{file_op_read_file, fun(_) -> {ok, Contents} end},
             mk_defs_probe_sender_opt(self()),
             {i,"."},
-            epb_compatibility]),
+            epb_compatibility
+            | default_file_op_opts()]),
     [{{msg,somemsg},_}] = receive_filter_sort_msgs_defs().
 
 epb_compatibility_opt_implies_defaults_for_omitted_optionals_test() ->
@@ -488,31 +510,6 @@ encode_decode_round_trip(MsgDefAsIoList, Msg, Opts) ->
     Result = M:decode_msg(M:encode_msg(Msg), MsgName),
     unload_code(M),
     Result.
-
-mk_fileop_opt(NonDefaults) ->
-    NonDefaults1 = [case Op of
-                        read_file_info -> {Op, mk_with_basename_1(Fn)};
-                        read_file      -> {Op, mk_with_basename_1(Fn)};
-                        write_file     -> {Op, mk_with_basename_2(Fn)};
-                        get_cwd        -> {Op, fun() -> {ok, "/"} end}
-                    end
-                    || {Op, Fn} <- NonDefaults],
-    {file_op, NonDefaults1 ++ mk_default_file_ops()}.
-
-mk_with_basename_1(Fn) -> fun(Path) -> Fn(filename:basename(Path)) end.
-mk_with_basename_2(Fn) -> fun(Path, A) -> Fn(filename:basename(Path), A) end.
-
-mk_default_file_ops() ->
-    [{read_file_info, fun(_FileName) -> {ok, #file_info{access=read}} end},
-     {read_file,      fun(_FileName) -> {error, enoent} end},
-     {write_file,     fun(_FileName, _Bin) -> ok end},
-     {get_cwd,        fun() -> {ok, "/"} end}].
-
-mk_defs_probe_sender_opt(SendTo) ->
-    {probe_defs, fun(Defs) -> SendTo ! {defs, Defs} end}.
-
-receive_filter_sort_msgs_defs() ->
-    lists:sort([Msg || {{msg,_},_} = Msg <- receive {defs, Defs} -> Defs end]).
 
 -record(m9,{aa, bb, cc, dd}).
 -record(m10,{aaa}).
@@ -750,12 +747,12 @@ introspection_defs_as_proplists_test() ->
                            Master ! {filename:extension(FName), Contents},
                            ok
                    end,
-    FileOpOpt = mk_fileop_opt([{write_file, ReportOutput}]),
-    ok = gpb_compile:proto_defs(M, Defs, [FileOpOpt, defs_as_proplists]),
+    FileOpOpts = [{file_op_write_file, ReportOutput} | default_file_op_opts()],
+    ok = gpb_compile:proto_defs(M, Defs, FileOpOpts ++ [defs_as_proplists]),
     receive {".hrl", Hrl1} -> nomatch = re:run(Hrl1, "\"gpb.hrl\"") end,
     receive {".erl", Erl1} -> nomatch = re:run(Erl1, "\"gpb.hrl\"") end,
-    ok = gpb_compile:proto_defs(M, Defs, [FileOpOpt, defs_as_proplists,
-                                          include_as_lib]),
+    ok = gpb_compile:proto_defs(M, Defs, FileOpOpts ++ [defs_as_proplists,
+                                                        include_as_lib]),
     receive {".hrl", Hrl2} -> nomatch = re:run(Hrl2, "\"gpb.hrl\"") end,
     receive {".erl", Erl2} -> nomatch = re:run(Erl2, "\"gpb.hrl\"") end.
 
@@ -1174,24 +1171,30 @@ dotted_names_gives_no_compilation_error_test() ->
 module_msg_name_prefix_test() ->
     Proto = <<"message msg1 { required uint32 f1=1; }\n">>,
     Master = self(),
-    ReadInput = fun(FName) -> Master ! {read, FName}, {ok, Proto} end,
+    ReadInput = fun(FName) ->
+                        BaseName = filename:basename(FName),
+                        Master ! {read, BaseName}, {ok, Proto}
+                end,
     ReportOutput = fun(FName, Contents) ->
+                           BaseName = filename:basename(FName),
                            Ext = list_to_atom(tl(filename:extension(FName))),
-                           Master ! {write, {Ext, FName, Contents}},
+                           Master ! {write, {Ext, BaseName, Contents}},
                            ok
                    end,
-    FileOpOpt = mk_fileop_opt([{read_file, ReadInput},
-                               {write_file, ReportOutput}]),
+    FileOpOpts = [{file_op_read_file, ReadInput},
+                  {file_op_write_file, ReportOutput}
+                  | default_file_op_opts()],
     ModPrefix = "mp_",
     MsgPrefix = "mm_",
     ModSuffix = "_xp",
     MsgSuffix = "_xm",
     ok = gpb_compile:file("m.proto",
-                          [FileOpOpt, {i,"."},
-                           {module_name_prefix, ModPrefix},
-                           {msg_name_prefix, MsgPrefix},
-                           {module_name_suffix, ModSuffix},
-                           {msg_name_suffix, MsgSuffix}]),
+                          FileOpOpts ++
+                              [{i,"."},
+                               {module_name_prefix, ModPrefix},
+                               {msg_name_prefix, MsgPrefix},
+                               {module_name_suffix, ModSuffix},
+                               {msg_name_suffix, MsgSuffix}]),
     receive
         {read, "m.proto"} -> ok;
         {read, X} -> erlang:error({"reading from odd file", X})
@@ -1221,17 +1224,23 @@ module_msg_name_prefix_test() ->
 module_name_test() ->
     Proto = <<"message msg1 { required uint32 f1=1; }\n">>,
     Master = self(),
-    ReadInput = fun(FName) -> Master ! {read, FName}, {ok, Proto} end,
+    ReadInput = fun(FName) ->
+                        BaseName = filename:basename(FName),
+                        Master ! {read, BaseName},
+                        {ok, Proto}
+                end,
     ReportOutput = fun(FName, Contents) ->
+                           BaseName = filename:basename(FName),
                            Ext = list_to_atom(tl(filename:extension(FName))),
-                           Master ! {write, {Ext, FName, Contents}},
+                           Master ! {write, {Ext, BaseName, Contents}},
                            ok
                    end,
-    FileOpOpt = mk_fileop_opt([{read_file, ReadInput},
-                               {write_file, ReportOutput}]),
+    FileOpOpts = [{file_op_read_file, ReadInput},
+                  {file_op_write_file, ReportOutput}
+                  | default_file_op_opts()],
     ok = gpb_compile:file("m.proto",
-                          [FileOpOpt, {i,"."},
-                           {module_name, "new"}]),
+                          FileOpOpts ++
+                              [{i,"."}, {module_name, "new"}]),
     receive
         {read, "m.proto"} -> ok;
         {read, X} -> erlang:error({"reading from odd file", X})
@@ -1260,21 +1269,28 @@ module_name_with_suffix_prefix_test() ->
     %% interaction between options module_name and module_name_prefix/suffix
     Proto = <<"message msg1 { required uint32 f1=1; }\n">>,
     Master = self(),
-    ReadInput = fun(FName) -> Master ! {read, FName}, {ok, Proto} end,
+    ReadInput = fun(FName) ->
+                        BaseName = filename:basename(FName),
+                        Master ! {read, BaseName},
+                        {ok, Proto}
+                end,
     ReportOutput = fun(FName, Contents) ->
+                           BaseName = filename:basename(FName),
                            Ext = list_to_atom(tl(filename:extension(FName))),
-                           Master ! {write, {Ext, FName, Contents}},
+                           Master ! {write, {Ext, BaseName, Contents}},
                            ok
                    end,
-    FileOpOpt = mk_fileop_opt([{read_file, ReadInput},
-                               {write_file, ReportOutput}]),
+    FileOpOpts = [{file_op_read_file, ReadInput},
+                  {file_op_write_file, ReportOutput}
+                  | default_file_op_opts()],
     ModPrefix = "mp_",
     ModSuffix = "_xp",
     ok = gpb_compile:file("m.proto",
-                          [FileOpOpt, {i,"."},
-                           {module_name, "new"},
-                           {module_name_prefix, ModPrefix},
-                           {module_name_suffix, ModSuffix}]),
+                          FileOpOpts ++
+                              [{i,"."},
+                               {module_name, "new"},
+                               {module_name_prefix, ModPrefix},
+                               {module_name_suffix, ModSuffix}]),
     receive
         {read, "m.proto"} -> ok;
         {read, X} -> erlang:error({"reading from odd file", X})
@@ -2526,7 +2542,8 @@ preencoded_msg_with_maps_test() ->
 %% --- locate_import and read_import ----------
 
 read_import_test() ->
-    Opts = [mk_fileop_opt([{read_file, fun(_) -> {ok, <<"zz">>} end}])],
+    Opts = [{file_op_read_file, fun(_) -> {ok, <<"zz">>} end}
+            | default_file_op_opts()],
     %% Test mainly the return value format/type,
     %% assume the internal working is covered by other tests.
     {ok, "zz"} = gpb_compile:read_import("/z.proto", Opts).
@@ -2535,8 +2552,8 @@ locate_import_test() ->
     FileSystem =
         [{"/a.proto", ["aa"]},
          {"/b/b.proto", ["bb"]}],
-    FOpt = simple_sim_fs_file_op_opt(FileSystem),
-    Opts = [{i,"/"}, {i,"/b"}, FOpt],
+    FOpts = simple_sim_fs_file_op_opts(FileSystem),
+    Opts = [{i,"/"}, {i,"/b"} | FOpts],
     %% Test mainly the return value format/type,
     %% assume the internal working is covered by other tests.
     {ok, "/b/b.proto"} = gpb_compile:locate_import("b.proto", Opts).
@@ -2902,13 +2919,13 @@ do_list_string_io_defs(Mod, Str, Files, Opts) ->
     do_list_io_defs(Files, [{string_input, {Mod, Str}} | Opts]).
 
 do_list_io_defs(Files, Opts) ->
-    FOpt = simple_sim_fs_file_op_opt(Files),
+    FOpts = simple_sim_fs_file_op_opts(Files),
     Res = case proplists:get_value(string_input, Opts) of
               {Mod, Str} ->
-                  gpb_compile:string_list_io(Mod, Str, [FOpt | Opts]);
+                  gpb_compile:string_list_io(Mod, Str, FOpts ++ Opts);
               undefined ->
                   [{MainFName, _} | _] = Files,
-                  gpb_compile:list_io(MainFName, [FOpt | Opts])
+                  gpb_compile:list_io(MainFName, FOpts ++ Opts)
           end,
     case proplists:get_bool(no_normalization, Opts) of
         false ->
@@ -2917,7 +2934,7 @@ do_list_io_defs(Files, Opts) ->
             Res
     end.
 
-simple_sim_fs_file_op_opt(Files) ->
+simple_sim_fs_file_op_opts(Files) ->
     FileReadFile =
         fun(Path) ->
                 case simple_sim_fs_lookup(Path, Files) of
@@ -2935,10 +2952,10 @@ simple_sim_fs_file_op_opt(Files) ->
     FileWriteFile =
         fun(Path, Data) -> error({unexpected_write, Path, Data})
         end,
-    {file_op, [{read_file, FileReadFile},
-               {read_file_info, FileReadFileInfo},
-               {write_file, FileWriteFile},
-               {get_cwd, fun() -> {ok, "/"} end}]}.
+    [{file_op_read_file, FileReadFile},
+     {file_op_read_file_info, FileReadFileInfo},
+     {file_op_write_file, FileWriteFile},
+     {file_op_get_cwd, fun() -> {ok, "/"} end}].
 
 simple_sim_fs_lookup(Path, Files) ->
     case lists:keyfind(norm_path(Path), 1, Files) of
@@ -3194,26 +3211,25 @@ compile_msg_defs_get_output(MsgDefs, Opts) ->
                     Opts;
                 true ->
                     RestOpts = Opts -- [fail_write],
-                    FOpt = mk_fileop_opt([{write_file,fun(_,_) -> {error,eacces}
-                                                      end}]),
-                    [FOpt | RestOpts]
+                    FOpts = [{file_op_write_file,
+                              mk_return_error_fn_2(eacces)}],
+                    FOpts ++ RestOpts
             end,
-    Opts3 = ensure_file_writing_stubbed_opt(Opts2),
+    Opts3 = ensure_default_file_op_opts(Opts2),
     capture_stdout(fun() -> gpb_compile:proto_defs('x', MsgDefs, Opts3) end).
 
 compile_file_get_output(Txt, Opts) ->
     Contents = iolist_to_binary(Txt),
     FailWrite = lists:member(fail_write, Opts),
     RestOpts = Opts -- [fail_write],
-    FileOpOpts = if FailWrite -> mk_fileop_opt(
-                                   [{read_file, fun(_) -> {ok, Contents} end},
-                                    {write_file,fun(_, _) -> {error,eacces} end}
-                                   ]);
-                    true -> mk_fileop_opt(
-                              [{read_file, fun(_) -> {ok, Contents} end}])
+    FileOpOpts = if FailWrite ->
+                         [{file_op_read_file, fun(_) -> {ok, Contents} end},
+                          {file_op_write_file, mk_return_error_fn_2(eacces)}];
+                    true ->
+                         [{file_op_read_file, fun(_) -> {ok, Contents} end}]
                  end,
-    Opts2 = [FileOpOpts, {i,"."} | RestOpts],
-    Opts3 = ensure_file_writing_stubbed_opt(Opts2),
+    Opts2 = FileOpOpts ++ [{i,"."} | RestOpts],
+    Opts3 = ensure_default_file_op_opts(Opts2),
     capture_stdout(fun() -> gpb_compile:file("X.proto", Opts3) end).
 
 compile_string_get_output(Txt, Opts) ->
@@ -3222,21 +3238,55 @@ compile_string_get_output(Txt, Opts) ->
                     Opts;
                 true ->
                     RestOpts = Opts -- [fail_write],
-                    FOpt = mk_fileop_opt([{write_file,fun(_,_) -> {error,eacces}
-                                                      end}]),
-                    [FOpt | RestOpts]
+                    FOpts = [{file_op_write_file,
+                              mk_return_error_fn_2(eacces)}],
+                    FOpts ++ RestOpts
             end,
-    Opts3 = ensure_file_writing_stubbed_opt(Opts2),
+    Opts3 = ensure_default_file_op_opts(Opts2),
     Txt2 = binary_to_list(iolist_to_binary(Txt)),
     capture_stdout(fun() -> gpb_compile:string('x', Txt2, Opts3) end).
 
-ensure_file_writing_stubbed_opt(Opts) ->
-    case proplists:get_value(file_op, Opts) of
-        undefined ->
-            [mk_fileop_opt([]) | Opts]; % the default will stub writing
-        _ ->
-            Opts % already stubbed or changed
+ensure_file_writing_stubbed_opts(Opts) ->
+    case lists:keymember(file_op_write_file, 1, Opts) of
+        true ->
+            Opts;
+        false ->
+            Opts ++ [{file_op_write_file, default_file_op_write_file()}]
     end.
+
+ensure_default_file_op_opts(Opts) ->
+    %% Append any missing opts from default file op opts.
+    DefaultOpts = [DefaultOpt || {K, _}=DefaultOpt <- default_file_op_opts(),
+                                 not lists:keymember(K, 1, Opts)],
+    Opts ++ DefaultOpts.
+
+default_file_op_opts() ->
+    [{file_op_read_file_info, default_file_op_read_file_info()},
+     {file_op_read_file,      default_file_op_read_file()},
+     {file_op_write_file,     default_file_op_write_file()},
+     {file_op_get_cwd,        default_file_op_get_cwd()}].
+
+default_file_op_read_file_info() ->
+    fun(_FileName) -> {ok, #file_info{access=read}} end.
+
+default_file_op_read_file() ->
+    fun(_FileName) -> {error, enoent} end.
+
+default_file_op_write_file() ->
+    fun(_FileName, _Bin) -> ok end.
+
+default_file_op_get_cwd() ->
+    fun() -> {ok, "/"} end.
+
+mk_return_error_fn_2(Reason) ->
+    fun(_, _) -> {error, Reason} end.
+
+mk_defs_probe_sender_opt(SendTo) ->
+    {probe_defs, fun(Defs) -> SendTo ! {defs, Defs} end}.
+
+receive_filter_sort_msgs_defs() ->
+    lists:sort([Msg || {{msg,_},_} = Msg <- receive {defs, Defs} -> Defs end]).
+
 
 eval_return(Expected, Actual, Output,
             Options, CompileTo, SrcType, SrcQuality) ->
@@ -3355,16 +3405,26 @@ handle_io_reqs([], Acc) ->
 
 failure_to_write_output_files_not_ignored_test() ->
     Contents = <<"message m1 { optional uint32 field11 = 1; }\n">>,
-    CommonFileOpOpts = [{read_file, fun(_) -> {ok, Contents} end}],
+    CommonFileOpOpts = [{file_op_read_file, fun(_) -> {ok, Contents} end}],
     CommonOpts = [{i,"."}, return],
     WriteErlFailsOpts =
-        [mk_fileop_opt([{write_file, fun("X.erl", _) -> ok;
-                                        ("X.hrl", _) -> {error, eacces}
-                                     end} | CommonFileOpOpts]) | CommonOpts],
+        ensure_default_file_op_opts(
+          [{file_op_write_file, fun(FileName, _Bin) ->
+                                        case filename:basename(FileName) of
+                                            "X.erl" -> ok;
+                                            "X.hrl" -> {error, eacces}
+                                        end
+                                end} | CommonFileOpOpts] ++
+              CommonOpts),
     WriteHrlFailsOpts =
-        [mk_fileop_opt([{write_file, fun("X.erl", _) -> ok;
-                                        ("X.hrl", _) -> {error, eacces}
-                                     end} | CommonFileOpOpts]) | CommonOpts],
+        ensure_default_file_op_opts(
+          [{file_op_write_file, fun(FileName, _Bin) ->
+                                        case filename:basename(FileName) of
+                                            "X.erl" -> ok;
+                                            "X.hrl" -> {error, eacces}
+                                        end
+                                end} | CommonFileOpOpts] ++
+              CommonOpts),
     {error, _Reason1, []}=Err1 = gpb_compile:file("X.proto", WriteErlFailsOpts),
     {error, _Reason2, []}=Err2 = gpb_compile:file("X.proto", WriteHrlFailsOpts),
     gpb_compile:format_error(Err1),
@@ -3438,11 +3498,12 @@ compile_and_assert_that_format_x_produces_iolist(Contents,
     FileContents = iolist_to_binary(Contents),
     FileRetriever = mk_file_retriever(FileContents, ExtraFileOpReturnValues),
     FileInfoReader = mk_read_file_info("X.proto", ExtraFileOpReturnValues),
-    Opts = [mk_fileop_opt([{read_file, FileRetriever},
-                           {read_file_info, FileInfoReader}]),
-            mk_defs_probe_sender_opt(self()),
-            {i,"."},
-            return_errors, return_warnings] ++ ExtraOpts,
+    Opts = ensure_file_writing_stubbed_opts(
+             [{file_op_read_file, FileRetriever},
+              {file_op_read_file_info, FileInfoReader},
+              mk_defs_probe_sender_opt(self()),
+              {i,"."},
+              return_errors, return_warnings] ++ ExtraOpts),
     Res = gpb_compile:file("X.proto", Opts),
     Txt = try
               case Res of
@@ -3472,8 +3533,9 @@ mk_file_retriever(MainProtoFileContents, ExtraFileOpReturnValues) ->
     ExtraFileReturnValues =
         proplists:get_value(read_file, ExtraFileOpReturnValues, []),
     fun(FileName) ->
-            case lists:keysearch(FileName, 1, ExtraFileReturnValues) of
-                {value, {FileName, ReturnValue}} ->
+            BaseName = filename:basename(FileName),
+            case lists:keysearch(BaseName, 1, ExtraFileReturnValues) of
+                {value, {BaseName, ReturnValue}} ->
                     ReturnValue;
                 false ->
                     {ok, MainProtoFileContents}
@@ -3484,8 +3546,9 @@ mk_read_file_info(_MainProtoFileName, ExtraFileOpReturnValues) ->
     ExtraFileReturnValues =
         proplists:get_value(read_file_info, ExtraFileOpReturnValues, []),
     fun(FileName) ->
-            case lists:keysearch(FileName, 1, ExtraFileReturnValues) of
-                {value, {FileName, ReturnValue}} ->
+            BaseName = filename:basename(FileName),
+            case lists:keysearch(BaseName, 1, ExtraFileReturnValues) of
+                {value, {BaseName, ReturnValue}} ->
                     ReturnValue;
                 false ->
                     {ok, #file_info{access=read}}
@@ -3596,7 +3659,7 @@ generates_nif_as_binary_and_file_test() ->
                                 _     -> ok
                             end
                     end,
-    FileOpOpt = mk_fileop_opt([{write_file, ReportWriteCc}]),
+    FileOpOpt = [{file_op_write_file, ReportWriteCc} | default_file_op_opts()],
     ok = gpb_compile:proto_defs(M, Defs, [nif, FileOpOpt, LoadNifOpt]),
     Nif2 = receive {cc, Cc} -> Cc end,
     ?assertMatch(Nif1, Nif2).
@@ -4679,10 +4742,11 @@ parse_to_proto_defs(Iolist, Opts) ->
     LatestDefsVsn = lists:max(gpb_defs:supported_defs_versions()),
     {ok, ProtoDefs} = gpb_compile:file(
                         "X.proto",
-                        [mk_fileop_opt([{read_file, fun(_) -> {ok, B} end}]),
-                         {i,"."},
-                         to_proto_defs, {proto_defs_version, LatestDefsVsn},
-                         report_warnings] ++ Opts2),
+                        ensure_default_file_op_opts(
+                          [{file_op_read_file, fun(_) -> {ok, B} end},
+                           {i,"."},
+                           to_proto_defs, {proto_defs_version, LatestDefsVsn},
+                           report_warnings] ++ Opts2)),
     ProtoDefs.
 
 strip_renaming_opts(Opts) ->
@@ -5655,9 +5719,10 @@ default_proto_defs_version_is_1_test() ->
     {ok, MsgDefs} =
         gpb_compile:file(
           "X.proto",
-          [mk_fileop_opt([{read_file, fun(_) -> {ok, Contents} end}]),
-           {i,"."},
-           to_proto_defs, report_warnings]),
+          ensure_default_file_op_opts(
+            [{file_op_read_file, fun(_) -> {ok, Contents} end},
+             {i,"."},
+             to_proto_defs, report_warnings])),
     1 = proplists:get_value(proto_defs_version, MsgDefs),
     {_, [#?gpb_field{name=field1, occurrence=optional}]} =
         lists:keyfind({msg,'Msg'}, 1, MsgDefs),
@@ -5678,10 +5743,11 @@ can_return_proto_defs_on_version_2_test() ->
     {ok, MsgDefs} =
         gpb_compile:file(
           "X.proto",
-          [mk_fileop_opt([{read_file, fun(_) -> {ok, Contents} end}]),
-           {i,"."},
-           to_proto_defs, report_warnings,
-           {proto_defs_version,2}]),
+          ensure_default_file_op_opts(
+            [{file_op_read_file, fun(_) -> {ok, Contents} end},
+             {i,"."},
+             to_proto_defs, report_warnings,
+             {proto_defs_version,2}])),
     2 = proplists:get_value(proto_defs_version, MsgDefs),
     M1 = compile_defs(MsgDefs, [{introspect_proto_defs_version,2}]),
     try
@@ -5705,10 +5771,11 @@ can_return_proto_defs_on_version_3_test() ->
     {ok, MsgDefs} =
         gpb_compile:file(
           "X.proto",
-          [mk_fileop_opt([{read_file, fun(_) -> {ok, Contents} end}]),
-           {i,"."},
-           to_proto_defs, report_warnings,
-           {proto_defs_version,3}]),
+          ensure_default_file_op_opts(
+            [{file_op_read_file, fun(_) -> {ok, Contents} end},
+             {i,"."},
+             to_proto_defs, report_warnings,
+             {proto_defs_version,3}])),
     3 = proplists:get_value(proto_defs_version, MsgDefs),
     M1 = compile_defs(MsgDefs, [{introspect_proto_defs_version,3}]),
     try
@@ -5828,10 +5895,10 @@ compile_iolist_maybe_errors_or_warnings(IoList, ExtraOpts0, OnFail) ->
         end,
     CompRes = gpb_compile:file(
                 ModProto,
-                [{file_op, [{read_file, ReadFile},
-                            {read_file_info, ReadFileInfo},
-                            {write_file, WriteFile},
-                            {get_cwd, fun() -> {ok, "/"} end}]},
+                [{file_op_read_file, ReadFile},
+                 {file_op_read_file_info, ReadFileInfo},
+                 {file_op_write_file, WriteFile},
+                 {file_op_get_cwd, fun() -> {ok, "/"} end},
                  {i,"."},
                  return_errors, return_warnings] ++
                     BinaryOpts ++
@@ -5883,30 +5950,34 @@ compile_iolist_get_errors_or_warnings(IoList, ExtraOpts) ->
 
 compile_to_string(Proto, Opts) ->
     Self = self(),
-    FileOps = [{write_file, fun(FName,Data) ->
-                                    case filename:extension(FName) of
-                                        ".erl" -> Self ! {data, Data};
-                                        _ -> ok
-                                    end,
-                                    ok
-                            end}],
+    FileOpts = ensure_default_file_op_opts(
+                 [{file_op_write_file,
+                   fun(FName,Data) ->
+                           case filename:extension(FName) of
+                               ".erl" -> Self ! {data, Data};
+                               _ -> ok
+                           end,
+                           ok
+                   end}]),
     PS = lists:flatten(Proto),
-    ok = gpb_compile:string(some_module, PS, [Opts | [{file_op, FileOps}]]),
+    ok = gpb_compile:string(some_module, PS, [Opts | FileOpts]),
     {data,Bin} = ?recv({data,_}),
     binary_to_list(Bin).
 
 compile_to_string_get_hrl(Proto, Opts) ->
     Self = self(),
-    FileOps = [{write_file, fun(FName,Data) ->
-                                    case filename:extension(FName) of
-                                        ".hrl" -> Self ! {data, Data};
-                                        _ -> ok
-                                    end,
-                                    ok
-                            end},
-               {get_cwd, fun() -> {ok, "/"} end}],
+    FileOpts = ensure_default_file_op_opts(
+                 [{file_op_write_file,
+                   fun(FName,Data) ->
+                           case filename:extension(FName) of
+                               ".hrl" -> Self ! {data, Data};
+                               _ -> ok
+                           end,
+                           ok
+                   end},
+                  {file_op_get_cwd, fun() -> {ok, "/"} end}]),
     PS = lists:flatten(Proto),
-    ok = gpb_compile:string(some_module, PS, [Opts | [{file_op, FileOps}]]),
+    ok = gpb_compile:string(some_module, PS, [Opts | FileOpts]),
     {data,Bin} = ?recv({data,_}),
     case proplists:get_bool(strip_preprocessor_lines, Opts) of
         true ->

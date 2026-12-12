@@ -593,10 +593,11 @@ compile_files_as_iolists([{FName, _IoList} | _Rest]=IoLists, GpbCompileOpts) ->
     LatestDefsVsn = lists:max(gpb_defs:supported_defs_versions()),
     gpb_compile:file(
       FName,
-      [{file_op, [{read_file, ReadFile},
-                  {read_file_info, ReadFileInfo},
-                  {write_file, fun(_,_) -> ok end}]},
-       {i,"."},
-       to_proto_defs, {proto_defs_version, LatestDefsVsn},
-       return_errors, return_warnings
-       | GpbCompileOpts]).
+      gpb_compile_tests:ensure_default_file_op_opts(
+        [{file_op_read_file, ReadFile},
+         {file_op_read_file_info, ReadFileInfo},
+         {file_op_write_file, fun(_,_) -> ok end},
+         {i,"."},
+         to_proto_defs, {proto_defs_version, LatestDefsVsn},
+         return_errors, return_warnings
+        | GpbCompileOpts])).

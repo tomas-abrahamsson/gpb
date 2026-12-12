@@ -399,15 +399,15 @@ defs_as_maps_means_no_include_of_gpb_hrl_test() ->
     ok = gpb_compile:string(
            dummy_defs_as_maps,
            Proto,
-           [defs_as_maps,
-            {file_op, [{write_file, fun(FName,Data) ->
-                                            case filename:extension(FName) of
-                                                ".erl" -> Self ! {data, Data};
-                                                _ -> ok
-                                            end,
-                                            ok
-                                    end},
-                       {get_cwd, fun() -> {ok, "/"} end}]}]),
+           gpb_compile_tests:ensure_default_file_op_opts(
+             [defs_as_maps,
+              {file_op_write_file, fun(FName,Data) ->
+                                           case filename:extension(FName) of
+                                               ".erl" -> Self ! {data, Data};
+                                               _ -> ok
+                                           end,
+                                           ok
+                                   end}])),
     {data,Bin} = ?recv({data,_}),
     %% Check that (only) one -include line is present:
     %% "dummy_defs_as_maps.hrl" (since no option msgs_as_maps)
@@ -745,14 +745,17 @@ type_syntax_for_required_fields_test() ->
 
 compile_to_string(Proto, Opts) ->
     Self = self(),
-    FileOps = [{write_file, fun(FName,Data) ->
-                                    case filename:extension(FName) of
-                                        ".erl" -> Self ! {data, Data};
-                                        _ -> ok
-                                    end,
-                                    ok
-                            end}],
-    ok = gpb_compile:string(some_module, Proto, [Opts | [{file_op, FileOps}]]),
+    FileOpOpts = [{file_op_write_file,
+                   fun(FName,Data) ->
+                           case filename:extension(FName) of
+                               ".erl" -> Self ! {data, Data};
+                               _ -> ok
+                           end,
+                           ok
+                   end}],
+    ok = gpb_compile:string(some_module, Proto,
+                            gpb_compile_tests:ensure_default_file_op_opts(
+                              Opts ++ FileOpOpts)),
     {data,Bin} = ?recv({data,_}),
     binary_to_list(Bin).
 
