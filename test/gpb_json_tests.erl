@@ -971,22 +971,24 @@ p3wellknown_wrappers_test() ->
     %% done
     unload_code(M1).
 
+p3wellknown_null_value_proto() ->
+    "
+     syntax='proto3';
+     import 'google/protobuf/struct.proto';
+     message Msg { google.protobuf.NullValue f = 1; }
+    ".
+
 p3wellknown_null_value_test() ->
-    Proto = "
-        syntax='proto3';
-        import 'google/protobuf/struct.proto';
-        message N { google.protobuf.NullValue f = 1; }
-        ",
-    M1 = compile_protos([{"<gen>.proto", Proto}],
+    M1 = compile_protos([{"<gen>.proto", p3wellknown_null_value_proto()}],
                         [use_packages, json]),
     F = <<"f">>,
-    E1 = {'N', 'NULL_VALUE'},
+    E1 = {'Msg', 'NULL_VALUE'},
     J1 = #{F => null},
     J1 = M1:to_json(E1),
-    E1 = M1:from_json(J1, 'N'),
-    E1 = M1:from_json(#{F => 0}, 'N'),
-    E1 = M1:from_json(#{F => 0.0}, 'N'),
-    E1 = M1:from_json(#{F => <<>>}, 'N'),
+    E1 = M1:from_json(J1, 'Msg'),
+    E1 = M1:from_json(#{F => 0}, 'Msg'),
+    E1 = M1:from_json(#{F => 0.0}, 'Msg'),
+    E1 = M1:from_json(#{F => <<>>}, 'Msg'),
     unload_code(M1).
 
 p3wellknown_struct_list_value_test() ->
@@ -1146,20 +1148,22 @@ p3wellknown_empty_test() ->
     E1 = M1:from_json(J1, 'E'),
     unload_code(M1).
 
+p3wellknown_field_mask_proto() ->
+    "
+     syntax='proto3';
+     import 'google/protobuf/field_mask.proto';
+     message Msg { google.protobuf.FieldMask f = 1; }
+    ".
+
 p3wellknown_field_mask_test() ->
-    Proto = "
-        syntax='proto3';
-        import 'google/protobuf/field_mask.proto';
-        message F { google.protobuf.FieldMask f = 1; }
-        ",
-    M1 = compile_protos([{"<gen>.proto", Proto}],
+    M1 = compile_protos([{"<gen>.proto", p3wellknown_field_mask_proto()}],
                         [use_packages, json]),
     FieldMask = 'google.protobuf.FieldMask',
     F = <<"f">>,
-    E1 = {'F', {FieldMask, ["user.display_name", "photo"]}},
+    E1 = {'Msg', {FieldMask, ["user.display_name", "photo"]}},
     J1 = #{F => <<"user.displayName,photo">>},
     J1 = M1:to_json(E1),
-    E1 = M1:from_json(J1, 'F'),
+    E1 = M1:from_json(J1, 'Msg'),
     %% spurious commas
     {FieldMask, ["f", "g"]} = M1:from_json(<<"f,g">>, FieldMask),
     {FieldMask, ["f", "g"]} = M1:from_json(<<"f,,,g">>, FieldMask),
@@ -1180,7 +1184,7 @@ p3wellknown_field_mask_test() ->
     %% Even with the option json_preserve_proto_field_names,
     %% field_mask names are still to be lowerCamelCased,
     %% at least in google's libprotoc (3.6.1)
-    M2 = compile_protos([{"<gen>.proto", Proto}],
+    M2 = compile_protos([{"<gen>.proto", p3wellknown_field_mask_proto()}],
                         [use_packages, json, json_preserve_proto_field_names]),
     J1 = M2:to_json(E1),
     J1 = #{F => <<"user.displayName,photo">>},
@@ -1454,7 +1458,9 @@ nif_test_() ->
        ?nif_if_supported(nif_oneof_rec),
        ?nif_if_supported(nif_mapfields_rec),
        ?nif_if_supported(nif_bypass_wrappers),
-       ?nif_if_supported(nif_json_name)]).
+       ?nif_if_supported(nif_json_name),
+       ?nif_if_supported(nif_p3wellknown_null_value),
+       ?nif_if_supported(nif_p3wellknown_field_mask)]).
 
 nif_maps_test_() ->
     nif_tests_check_prerequisites(
@@ -1726,6 +1732,88 @@ nif_bypass_wrappers() ->
       end,
       [json, bypass_wrappers]).
 
+nif_json_name(features) -> [json | guess_features(json_name_proto())];
+nif_json_name(title) -> "json_name field option".
+nif_json_name() ->
+    nif_to_from_json_aux(
+      dont_save,
+      json_name_proto(),
+      fun(NifM, _ErlM) ->
+              #{<<"x_y_z">> := 17} = json_decode(NifM:to_json({'Msg', 17})),
+              {'Msg', 17} = NifM:from_json(<<"{\"x_y_z\": 17}">>, 'Msg'),
+              {'Msg', 17} = NifM:from_json(<<"{\"foo_bar\": 17}">>, 'Msg')
+      end,
+      [json]).
+
+nif_p3wellknown_null_value(features) ->
+    [json | guess_features(p3wellknown_null_value_proto())];
+nif_p3wellknown_null_value(title) ->
+    "wellknown NullValue".
+nif_p3wellknown_null_value() ->
+    nif_to_from_json_aux(
+      dont_save,
+      p3wellknown_null_value_proto(),
+      fun(NifM, ErlM) ->
+              JsonText = <<"{\"f\":null}">>,
+              JMsg = json_decode(JsonText),
+              EMsg = {'Msg', 'NULL_VALUE'},
+
+              EMsg = NifM:from_json(JsonText, 'Msg'),
+              EMsg = NifM:from_json(<<"{}">>, 'Msg'),
+
+              EMsg = ErlM:from_json(json_decode(JsonText), 'Msg'),
+              EMsg = ErlM:from_json(json_decode(<<"{}">>), 'Msg'),
+
+              %% struct.proto says "The JSON representation for `NullValue` is
+              %% JSON `null`." but protobuf 3.21.12 encodes 'NULL_VALUE' to
+              %% no fields: NifM:to_json(...'NULL_VALUE'...) -> <<"{}">>, which
+              %% seems contradictory.
+              JMsgNif = json_decode(NifM:to_json(EMsg, 'Msg')),
+              if JMsgNif =:= #{} -> ok;
+                 JMsgNif =:= JMsg -> ok;
+                 true -> error({unexpected_nif_result_from_to_json,
+                                #{input => EMsg, msg => 'Msg',
+                                  ouptut => JMsgNif}})
+              end,
+              JMsg = ErlM:to_json(EMsg, 'Msg'),
+              ok
+      end,
+      [json, use_packages]),
+    ok.
+
+nif_p3wellknown_field_mask(features) ->
+    [json | guess_features(p3wellknown_field_mask_proto())];
+nif_p3wellknown_field_mask(title) ->
+    "wellknown FieldMask".
+nif_p3wellknown_field_mask() ->
+    nif_to_from_json_aux(
+      dont_save,
+      p3wellknown_field_mask_proto(),
+      fun(NifM, ErlM) ->
+              JsonText = <<"{\"f\":\"fooBar\"}">>,
+              JMsg = json_decode(JsonText),
+              EMsg = {'Msg', {'google.protobuf.FieldMask', ["foo_bar"]}},
+
+              EMsg = NifM:from_json(JsonText, 'Msg'),
+              EMsg = ErlM:from_json(json_decode(JsonText), 'Msg'),
+
+              JMsg = json_decode(NifM:to_json(EMsg, 'Msg')),
+              JMsg = ErlM:to_json(EMsg, 'Msg'),
+
+              %% one or more leading underscores also map to fooBar
+              [begin
+                   Msg = {'Msg', {'google.protobuf.FieldMask', [Path]}},
+                   JMsg = json_decode(NifM:to_json(Msg, 'Msg')),
+                   JMsg = ErlM:to_json(Msg, 'Msg')
+               end
+               || Path <- ["_foo_bar",
+                           "__foo_bar",
+                           "___foo_bar"]],
+              ok
+      end,
+      [json, use_packages]),
+    ok.
+
 nif_to_from_json_aux(SaveOrNot, Proto, TestF, ExtraOpts) ->
     with_tmpdir(
       SaveOrNot,
@@ -1741,19 +1829,6 @@ nif_to_from_json_aux(SaveOrNot, Proto, TestF, ExtraOpts) ->
                         TestF(NifM, ErlM)
                 end)
       end).
-
-nif_json_name(features) -> [json | guess_features(json_name_proto())];
-nif_json_name(title) -> "json_name field option".
-nif_json_name() ->
-    nif_to_from_json_aux(
-      dont_save,
-      json_name_proto(),
-      fun(NifM, _ErlM) ->
-              #{<<"x_y_z">> := 17} = json_decode(NifM:to_json({'Msg', 17})),
-              {'Msg', 17} = NifM:from_json(<<"{\"x_y_z\": 17}">>, 'Msg'),
-              {'Msg', 17} = NifM:from_json(<<"{\"foo_bar\": 17}">>, 'Msg')
-      end,
-      [json]).
 
 -compile({nowarn_unused_function, with_tmpdir/1}).
 with_tmpdir(F) ->

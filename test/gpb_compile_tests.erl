@@ -4743,7 +4743,10 @@ parse_to_proto_defs(Iolist, Opts) ->
     {ok, ProtoDefs} = gpb_compile:file(
                         "X.proto",
                         ensure_default_file_op_opts(
-                          [{file_op_read_file, fun(_) -> {ok, B} end},
+                          [{file_op_read_file,
+                            mk_read_file_op_p3wellknown_or_binary(B)},
+                           {file_op_read_file_info,
+                            mk_read_file_info_op_p3wellknown_or_binary()},
                            {i,"."},
                            to_proto_defs, {proto_defs_version, LatestDefsVsn},
                            report_warnings] ++ Opts2)),
@@ -4751,6 +4754,38 @@ parse_to_proto_defs(Iolist, Opts) ->
 
 strip_renaming_opts(Opts) ->
     lists:filter(fun gpb_names:is_not_renaming_opt/1, Opts).
+
+mk_read_file_op_p3wellknown_or_binary(Bin) ->
+    fun(FileName) ->
+            %% Fallback to the originial behavkour for p3wellknowns
+            case is_p3welknown_path(FileName) of
+                true ->
+                    file:read_file(FileName);
+                false ->
+                    {ok, Bin}
+            end
+    end.
+
+mk_read_file_info_op_p3wellknown_or_binary() ->
+    fun(FileName) ->
+            %% Fallback to the originial behavkour for p3wellknowns
+            case is_p3welknown_path(FileName) of
+                true ->
+                    file:read_file_info(FileName);
+                false ->
+                    {ok, #file_info{access=read}}
+            end
+    end.
+
+is_p3welknown_path(FileName) ->
+    %% Test if it ends with ".../google/protobuf/<File.proto>"
+    Components = filename:split(FileName),
+    case lists:reverse(Components) of
+        [_Base, "protobuf", "google" | _] ->
+            true;
+        _ ->
+            false
+    end.
 
 %% Option to run with `save' for debugging nifs
 with_tmpdir(Fun) ->
