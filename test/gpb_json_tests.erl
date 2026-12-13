@@ -287,14 +287,20 @@ various_types_test() ->
     #{<<"f">> := <<"abc">>} = M1:to_json({'StringMsg', ["a", [<<"b">>], $c]}),
     {'StringMsg', "abc"} = M1:from_json(#{<<"f">> => <<"abc">>}, 'StringMsg'),
     %% bytes: "standard base64 encoding with paddings.": (also accept iodata)
+    %% On decoding, both standard and URL-safe alphabet is allowed (but not
+    %% mixed). On decoding it is allowed to omit padding.
     #{<<"f">> := <<"AAECBA==">>} = M1:to_json({'BytesMsg', [0,1,2,4]}),
     #{<<"f">> := <<"AAECBA==">>} = M1:to_json({'BytesMsg', <<0,1,2,4>>}),
     #{<<"f">> := <<"AAECBA==">>} = M1:to_json({'BytesMsg', [0,<<1,2>>,4]}),
     {'BytesMsg', <<0,1,2,4>>} = M1:from_json(#{<<"f">> => <<"AAECBA==">>},
                                              'BytesMsg'),
-    {'BytesMsg', <<255>>} = M1:from_json(#{<<"f">> => <<"/+==">>}, %base64
+    {'BytesMsg', <<255>>} = M1:from_json(#{<<"f">> => <<"/+==">>}, % base64, std
                                          'BytesMsg'),
-    {'BytesMsg', <<255>>} = M1:from_json(#{<<"f">> => <<"_-==">>}, %base64
+    {'BytesMsg', <<255>>} = M1:from_json(#{<<"f">> => <<"/+">>}, % no padding
+                                         'BytesMsg'),
+    {'BytesMsg', <<255>>} = M1:from_json(#{<<"f">> => <<"_-==">>}, % URL-safe
+                                         'BytesMsg'),
+    {'BytesMsg', <<255>>} = M1:from_json(#{<<"f">> => <<"_-">>},
                                          'BytesMsg'),
     %% int32 to be encoded as integers
     #{<<"f">> := 10} = M1:to_json({'Int32Msg', 10}),
@@ -303,10 +309,22 @@ various_types_test() ->
     {'Int32Msg', 10}  = M1:from_json(#{<<"f">> => <<"10">>}, 'Int32Msg'),
     {'Int32Msg', -10} = M1:from_json(#{<<"f">> => -10}, 'Int32Msg'),
     {'Int32Msg', -10} = M1:from_json(#{<<"f">> => <<"-10">>}, 'Int32Msg'),
+    {'Int32Msg', 100} = M1:from_json(#{<<"f">> => 100.0}, 'Int32Msg'),
+    {'Int32Msg', 100} = M1:from_json(#{<<"f">> => <<"1e2">>}, 'Int32Msg'),
+    %% Check some other representations of integers see RFC 7159,
+    %% section 6 numbers for more details.
+    %% Leading "+" (only for integers) seems to be accepted by protobuf but
+    %% not by the RFC.
+    %% (Multiple) leading "0" (only for integers) seems to be accepted by
+    %% protobuf but not by the rfc.
     %% Check some other representations of integers: Leading 0 not to
     %% be treated as octal, and leading plus seems to be allowed
     {'Int32Msg', 377} = M1:from_json(#{<<"f">> => <<"0377">>}, 'Int32Msg'),
     {'Int32Msg', 10} = M1:from_json(#{<<"f">> => <<"+10">>}, 'Int32Msg'),
+    {'Int32Msg', 100} = M1:from_json(#{<<"f">> => <<"10000e-2">>}, 'Int32Msg'),
+    {'Int32Msg', 100} = M1:from_json(#{<<"f">> => <<"0.1e+3">>}, 'Int32Msg'),
+    {'Int32Msg', -100} = M1:from_json(#{<<"f">> => <<"-0.1e+3">>}, 'Int32Msg'),
+    {'Int32Msg', 100} = M1:from_json(#{<<"f">> => <<"+100">>}, 'Int32Msg'),
     %% int32 to be encoded as strings
     %% (presumably because max javascript int is often approx 2^53-1,
     %% although the json format as such does not have an explicit max)
@@ -315,6 +333,8 @@ various_types_test() ->
     #{<<"f">> := <<"-10">>} = M1:to_json({'Int64Msg', -10}),
     {'Int64Msg', 10}  = M1:from_json(#{<<"f">> => <<"10">>}, 'Int64Msg'),
     {'Int64Msg', -10} = M1:from_json(#{<<"f">> => <<"-10">>}, 'Int64Msg'),
+    {'Int64Msg', 100} = M1:from_json(#{<<"f">> => 100.0}, 'Int64Msg'),
+    {'Int64Msg', 100} = M1:from_json(#{<<"f">> => <<"1e2">>}, 'Int64Msg'),
     %% Float
     #{<<"f">> := 0.125}           = M1:to_json({'FloatMsg', 0.125}),
     #{<<"f">> := 10}              = M1:to_json({'FloatMsg', 10}),
@@ -971,22 +991,55 @@ p3wellknown_wrappers_test() ->
     %% done
     unload_code(M1).
 
-p3wellknown_null_value_test() ->
+repeated_p3wellknown_wrapper_test() ->
     Proto = "
         syntax='proto3';
-        import 'google/protobuf/struct.proto';
-        message N { google.protobuf.NullValue f = 1; }
+        import 'google/protobuf/wrappers.proto';
+        message B { repeated google.protobuf.BoolValue f = 1; }
         ",
     M1 = compile_protos([{"<gen>.proto", Proto}],
                         [use_packages, json]),
+    E1 = {'B', []},
+    J1 = M1:to_json(E1),
+    E1 = M1:from_json(J1, 'B'),
+
+    E2 = {'B', [{'google.protobuf.BoolValue', true},
+                {'google.protobuf.BoolValue', false}]},
+    J2 = M1:to_json(E2),
+    #{<<"f">> := [true, false]} = J2,
+    E2 = M1:from_json(J2, 'B'),
+
+    unload_code(M1).
+
+p3wellknown_null_value_proto() ->
+    "
+     syntax='proto3';
+     import 'google/protobuf/struct.proto';
+     message Msg { google.protobuf.NullValue f = 1; }
+     message RMsg { repeated google.protobuf.NullValue f = 1; }
+    ".
+
+p3wellknown_null_value_test() ->
+    M1 = compile_protos([{"<gen>.proto", p3wellknown_null_value_proto()}],
+                        [use_packages, json]),
     F = <<"f">>,
-    E1 = {'N', 'NULL_VALUE'},
+    E1 = {'Msg', 'NULL_VALUE'},
     J1 = #{F => null},
     J1 = M1:to_json(E1),
-    E1 = M1:from_json(J1, 'N'),
-    E1 = M1:from_json(#{F => 0}, 'N'),
-    E1 = M1:from_json(#{F => 0.0}, 'N'),
-    E1 = M1:from_json(#{F => <<>>}, 'N'),
+    E1 = M1:from_json(J1, 'Msg'),
+    E1 = M1:from_json(#{F => 0}, 'Msg'),
+    E1 = M1:from_json(#{F => 0.0}, 'Msg'),
+    E1 = M1:from_json(#{F => <<>>}, 'Msg'),
+
+    RE1 = {'RMsg', []},
+    RJ1 = M1:to_json(RE1),
+    RE1 = M1:from_json(RJ1, 'RMsg'),
+
+    RE2 = {'RMsg', ['NULL_VALUE', 'NULL_VALUE']},
+    RJ2 = M1:to_json(RE2),
+    #{<<"f">> := [null, null]} = RJ2,
+    RE2 = M1:from_json(RJ2, 'RMsg'),
+
     unload_code(M1).
 
 p3wellknown_struct_list_value_test() ->
@@ -1146,20 +1199,23 @@ p3wellknown_empty_test() ->
     E1 = M1:from_json(J1, 'E'),
     unload_code(M1).
 
+p3wellknown_field_mask_proto() ->
+    "
+     syntax='proto3';
+     import 'google/protobuf/field_mask.proto';
+     message Msg { google.protobuf.FieldMask f = 1; }
+    ".
+
 p3wellknown_field_mask_test() ->
-    Proto = "
-        syntax='proto3';
-        import 'google/protobuf/field_mask.proto';
-        message F { google.protobuf.FieldMask f = 1; }
-        ",
-    M1 = compile_protos([{"<gen>.proto", Proto}],
+    M1 = compile_protos([{"<gen>.proto", p3wellknown_field_mask_proto()}],
                         [use_packages, json]),
     FieldMask = 'google.protobuf.FieldMask',
     F = <<"f">>,
-    E1 = {'F', {FieldMask, ["user.display_name", "photo"]}},
+    E1 = {'Msg', {FieldMask, ["user.display_name", "photo"]}},
     J1 = #{F => <<"user.displayName,photo">>},
     J1 = M1:to_json(E1),
-    E1 = M1:from_json(J1, 'F'),
+    E1 = M1:from_json(J1, 'Msg'),
+
     %% spurious commas
     {FieldMask, ["f", "g"]} = M1:from_json(<<"f,g">>, FieldMask),
     {FieldMask, ["f", "g"]} = M1:from_json(<<"f,,,g">>, FieldMask),
@@ -1174,13 +1230,19 @@ p3wellknown_field_mask_test() ->
     {FieldMask, ["d_n_name"]} = M1:from_json(<<"dNName">>, FieldMask),
     {FieldMask, ["d_abc_name"]} = M1:from_json(<<"dABCName">>, FieldMask),
     {FieldMask, ["d_name"]} = M1:from_json(<<"dNAME">>, FieldMask),
-    {FieldMask, ["dname"]} = M1:from_json(<<"DNAME">>, FieldMask),
+    {FieldMask, ["_dname"]} = M1:from_json(<<"DNAME">>, FieldMask),
+
+    %% UpperCamelCase should get a leading underscore
+    %% at least in protobuf 23.4 or later, maybe even earlier
+    [#{F := <<"FooBar">>} = M1:to_json({'Msg', {FieldMask, [Path]}})
+     || Path <- ["_foo_bar", "__foo_bar", "___foo_bar"]],
+
     unload_code(M1),
 
     %% Even with the option json_preserve_proto_field_names,
     %% field_mask names are still to be lowerCamelCased,
     %% at least in google's libprotoc (3.6.1)
-    M2 = compile_protos([{"<gen>.proto", Proto}],
+    M2 = compile_protos([{"<gen>.proto", p3wellknown_field_mask_proto()}],
                         [use_packages, json, json_preserve_proto_field_names]),
     J1 = M2:to_json(E1),
     J1 = #{F => <<"user.displayName,photo">>},
@@ -1189,20 +1251,31 @@ p3wellknown_field_mask_test() ->
 
 lower_camel_case_test() ->
     %% "Message field names are mapped to lowerCamelCase ..."
+    %% except when it starts with underscores, then it is CamelCase.
     Proto = "
        syntax=\"proto3\";
        message Msg {
           uint32 foo_bar = 1;
           uint32 some_other_32_value = 2;
+          uint32 _yet_another = 3;
+          uint32 __yet_another2 = 4;
+          uint32 ___yet_another3 = 5;
        }
        ",
     M1 = compile_iolist(Proto, [json]),
     #{<<"fooBar">> := 1,
-      <<"someOther32Value">> := 2} = M1:to_json({'Msg', 1, 2}),
+      <<"someOther32Value">> := 2,
+      %% CamelCase (not lowerCamelCase) when it starts with _<lower>
+      <<"YetAnother">> := 3,
+      <<"YetAnother2">> := 4,
+      <<"YetAnother3">> := 5} = M1:to_json({'Msg', 1, 2, 3, 4, 5}),
 
     %% Check decodable as both original field name and as lowerCamelCase
-    {'Msg', 1, _} = M1:from_json(#{<<"fooBar">> => 1}, 'Msg'),
-    {'Msg', 1, _} = M1:from_json(#{<<"foo_bar">> => 1}, 'Msg'),
+    {'Msg', 1, _, _, _, _} = M1:from_json(#{<<"fooBar">> => 1}, 'Msg'),
+    {'Msg', 1, _, _, _, _} = M1:from_json(#{<<"foo_bar">> => 1}, 'Msg'),
+    {'Msg', _, _, 3, _, _} = M1:from_json(#{<<"YetAnother">> => 3}, 'Msg'),
+    {'Msg', _, _, _, 4, _} = M1:from_json(#{<<"YetAnother2">> => 4}, 'Msg'),
+    {'Msg', _, _, _, _, 5} = M1:from_json(#{<<"YetAnother3">> => 5}, 'Msg'),
     unload_code(M1).
 
 preserve_proto_field_names_test() ->
@@ -1211,11 +1284,13 @@ preserve_proto_field_names_test() ->
        message Msg {
           uint32 foo_bar = 1;
           uint32 some_other_32_value = 2;
+          uint32 _yet_another = 3;
        }
        ",
     M1 = compile_iolist(Proto, [json, json_preserve_proto_field_names]),
     #{<<"foo_bar">> := 1,
-      <<"some_other_32_value">> := 2} = M1:to_json({'Msg', 1, 2}),
+      <<"some_other_32_value">> := 2,
+      <<"_yet_another">> := 3} = M1:to_json({'Msg', 1, 2, 3}),
     unload_code(M1).
 
 no_msgs_test() ->
@@ -1454,7 +1529,9 @@ nif_test_() ->
        ?nif_if_supported(nif_oneof_rec),
        ?nif_if_supported(nif_mapfields_rec),
        ?nif_if_supported(nif_bypass_wrappers),
-       ?nif_if_supported(nif_json_name)]).
+       ?nif_if_supported(nif_json_name),
+       ?nif_if_supported(nif_p3wellknown_null_value),
+       ?nif_if_supported(nif_p3wellknown_field_mask)]).
 
 nif_maps_test_() ->
     nif_tests_check_prerequisites(
@@ -1554,17 +1631,49 @@ field_names_and_defaults_proto() ->
     "
     syntax=\"proto3\";
     message IntMsg  { uint32 foo_bar_int = 1; };
+    // leading underscore(s) result in CamelCase instead of lowerCamelCase
+    message UMsg    { uint32 _foo_bar2 = 2;
+                      uint32 __foo_bar3 = 3;
+                      uint32 ___foo_bar4 = 4; };
     ".
 
 nif_field_names(features) -> [json, json_preserve_proto_field_names, proto3];
 nif_field_names(title) -> "field names".
 nif_field_names() ->
+    %% We'd like to verify that we behave the same as protobuf,
+    %% but this behaviour has changed over time.
+    %% Hopefully it has stabilized now, and we settle on doing the same
+    %% as the (currently) latest protobuf.
+    {ok, ProtocVersion} = gpb_compile_tests:cachingly_find_protoc_version(),
+    ExpectedCamelStyleForInitialUnderscored =
+        %% Unfortunately don't know exact versions the change happned,
+        %% only  that at least in this version it behaves like this.
+        if ProtocVersion >= [34,0] -> 'CamelCase';
+           ProtocVersion >= [23,0] -> lowerCamelCase;
+           true                    -> 'CamelCase'
+        end,
+
     Msg1 = {'IntMsg', 1},
+    Msg2 = {'UMsg', 2, 3, 4},
     nif_to_from_json_aux(
       dont_save,
       field_names_and_defaults_proto(),
-      fun(NifM, _ErlM) ->
+      fun(NifM, ErlM) ->
               #{<<"fooBarInt">> :=  _} = json_decode(NifM:to_json(Msg1)),
+              case ExpectedCamelStyleForInitialUnderscored of
+                  'CamelCase' ->
+                      #{<<"FooBar2">> := _,
+                        <<"FooBar3">> := _,
+                        <<"FooBar4">> := _} = json_decode(NifM:to_json(Msg2));
+                  lowerCamelCase ->
+                      #{<<"fooBar2">> := _,
+                        <<"fooBar3">> := _,
+                        <<"fooBar4">> := _} = json_decode(NifM:to_json(Msg2))
+              end,
+              %% Let's behave like the (currently) latest protobuf
+              #{<<"FooBar2">> := _,
+                <<"FooBar3">> := _,
+                <<"FooBar4">> := _} = ErlM:to_json(Msg2),
               ok
       end,
       [json]),
@@ -1573,6 +1682,9 @@ nif_field_names() ->
       field_names_and_defaults_proto(),
       fun(NifM, _ErlM) ->
               #{<<"foo_bar_int">> :=  _} = json_decode(NifM:to_json(Msg1)),
+              #{<<"_foo_bar2">> := _,
+                <<"__foo_bar3">> :=  _,
+                <<"___foo_bar4">> :=  _} = json_decode(NifM:to_json(Msg2)),
               ok
       end,
       [json, json_preserve_proto_field_names]).
@@ -1726,6 +1838,145 @@ nif_bypass_wrappers() ->
       end,
       [json, bypass_wrappers]).
 
+nif_json_name(features) -> [json | guess_features(json_name_proto())];
+nif_json_name(title) -> "json_name field option".
+nif_json_name() ->
+    nif_to_from_json_aux(
+      dont_save,
+      json_name_proto(),
+      fun(NifM, _ErlM) ->
+              #{<<"x_y_z">> := 17} = json_decode(NifM:to_json({'Msg', 17})),
+              {'Msg', 17} = NifM:from_json(<<"{\"x_y_z\": 17}">>, 'Msg'),
+              {'Msg', 17} = NifM:from_json(<<"{\"foo_bar\": 17}">>, 'Msg')
+      end,
+      [json]).
+
+nif_p3wellknown_null_value(features) ->
+    [json | guess_features(p3wellknown_null_value_proto())];
+nif_p3wellknown_null_value(title) ->
+    "wellknown NullValue".
+nif_p3wellknown_null_value() ->
+    nif_to_from_json_aux(
+      dont_save,
+      p3wellknown_null_value_proto(),
+      fun(NifM, ErlM) ->
+              JsonText = <<"{\"f\":null}">>,
+              JMsg = json_decode(JsonText),
+              EMsg = {'Msg', 'NULL_VALUE'},
+
+              EMsg = NifM:from_json(JsonText, 'Msg'),
+              EMsg = NifM:from_json(<<"{}">>, 'Msg'),
+
+              EMsg = ErlM:from_json(json_decode(JsonText), 'Msg'),
+              EMsg = ErlM:from_json(json_decode(<<"{}">>), 'Msg'),
+
+              %% struct.proto says "The JSON representation for `NullValue` is
+              %% JSON `null`." but protobuf 3.21.12 encodes 'NULL_VALUE' to
+              %% no fields: NifM:to_json(...'NULL_VALUE'...) -> <<"{}">>, which
+              %% seems contradictory.
+              JMsgNif = json_decode(NifM:to_json(EMsg, 'Msg')),
+              if JMsgNif =:= #{} -> ok;
+                 JMsgNif =:= JMsg -> ok;
+                 true -> error({unexpected_nif_result_from_to_json,
+                                #{input => EMsg, msg => 'Msg',
+                                  ouptut => JMsgNif}})
+              end,
+              JMsg = ErlM:to_json(EMsg, 'Msg'),
+
+              %% Now a message, RMsg, with a repated NullValue field.
+              %%
+              RJsonText = <<"{\"f\":[null,null]}">>,
+              RJMsg = json_decode(RJsonText),
+              REMsg = {'RMsg', ['NULL_VALUE','NULL_VALUE']},
+
+              REMsg = NifM:from_json(RJsonText, 'RMsg'),
+              REMsg = ErlM:from_json(json_decode(RJsonText), 'RMsg'),
+
+              RJMsg = json_decode(NifM:to_json(REMsg, 'RMsg')),
+              RJMsg = ErlM:to_json(REMsg, 'RMsg'),
+
+              ok
+      end,
+      [json, use_packages]),
+    ok.
+
+nif_p3wellknown_field_mask(features) ->
+    [json | guess_features(p3wellknown_field_mask_proto())];
+nif_p3wellknown_field_mask(title) ->
+    "wellknown FieldMask".
+nif_p3wellknown_field_mask() ->
+    %% We'd like to verify that we behave the same as protobuf,
+    %% but this behaviour has changed over time.
+    %% Hopefully it has stabilized now, and we settle on doing the same
+    %% as the (currently) latest protobuf.
+    {ok, ProtocVersion} = gpb_compile_tests:cachingly_find_protoc_version(),
+    ExpectedCamelStyleForInitialUnderscored =
+        %% Unfortunately don't know exact versions the change happned,
+        %% only that at least in those versions it behaves like this.
+        if ProtocVersion >= [34,0] -> 'CamelCase';
+           ProtocVersion >= [23,0] -> 'CamelCase';
+           true                    -> lowerCamelCase
+        end,
+
+    nif_to_from_json_aux(
+      dont_save,
+      p3wellknown_field_mask_proto(),
+      fun(NifM, ErlM) ->
+              LowerCamelJsonText = <<"{\"f\":\"fooBar\"}">>,
+              LowerCamelJsonMsg = json_decode(LowerCamelJsonText),
+              EMsg = {'Msg', {'google.protobuf.FieldMask', ["foo_bar"]}},
+
+              EMsg = NifM:from_json(LowerCamelJsonText, 'Msg'),
+              EMsg = ErlM:from_json(LowerCamelJsonMsg, 'Msg'),
+
+              LowerCamelJsonMsg = json_decode(NifM:to_json(EMsg, 'Msg')),
+              LowerCamelJsonMsg = ErlM:to_json(EMsg, 'Msg'),
+
+              %%
+              %% Leading underscores
+              %%
+
+              UpperCamelJsonText = <<"{\"f\":\"FooBar\"}">>,
+              UpperCamelJsonMsg = json_decode(UpperCamelJsonText),
+              UscoreEMsg = {'Msg', {'google.protobuf.FieldMask', ["_foo_bar"]}},
+              case ExpectedCamelStyleForInitialUnderscored of
+                  'CamelCase' ->
+                      ?assertEqual(UscoreEMsg,
+                                   NifM:from_json(UpperCamelJsonText, 'Msg'),
+                                   #{protoc_version => ProtocVersion});
+                  lowerCamelCase ->
+                      ?assertEqual(EMsg,
+                                   NifM:from_json(UpperCamelJsonText, 'Msg'),
+                                   #{protoc_version => ProtocVersion})
+              end,
+              %% For the Erlang code: always to _foo_bar:
+              UscoreEMsg = ErlM:from_json(UpperCamelJsonMsg,'Msg'),
+
+              [begin
+                   Msg = {'Msg', {'google.protobuf.FieldMask', [Path]}},
+                   %% protobuf: One or more leading underscores maps to FooBar
+                   %% or fooBar depending on version
+                   ExpectedJMsg =
+                       case ExpectedCamelStyleForInitialUnderscored of
+                           'CamelCase'    -> UpperCamelJsonMsg;
+                           lowerCamelCase -> LowerCamelJsonMsg
+                       end,
+                   ?assertEqual(ExpectedJMsg,
+                                json_decode(NifM:to_json(Msg, 'Msg')),
+                                #{path => Path,
+                                  protoc_version => ProtocVersion}),
+
+                   %% For the Erlang code: always to FooBar:
+                   UpperCamelJsonMsg = ErlM:to_json(Msg, 'Msg')
+               end
+               || Path <- ["_foo_bar",
+                           "__foo_bar",
+                           "___foo_bar"]],
+              ok
+      end,
+      [json, use_packages]),
+    ok.
+
 nif_to_from_json_aux(SaveOrNot, Proto, TestF, ExtraOpts) ->
     with_tmpdir(
       SaveOrNot,
@@ -1741,19 +1992,6 @@ nif_to_from_json_aux(SaveOrNot, Proto, TestF, ExtraOpts) ->
                         TestF(NifM, ErlM)
                 end)
       end).
-
-nif_json_name(features) -> [json | guess_features(json_name_proto())];
-nif_json_name(title) -> "json_name field option".
-nif_json_name() ->
-    nif_to_from_json_aux(
-      dont_save,
-      json_name_proto(),
-      fun(NifM, _ErlM) ->
-              #{<<"x_y_z">> := 17} = json_decode(NifM:to_json({'Msg', 17})),
-              {'Msg', 17} = NifM:from_json(<<"{\"x_y_z\": 17}">>, 'Msg'),
-              {'Msg', 17} = NifM:from_json(<<"{\"foo_bar\": 17}">>, 'Msg')
-      end,
-      [json]).
 
 -compile({nowarn_unused_function, with_tmpdir/1}).
 with_tmpdir(F) ->
@@ -1854,7 +2092,7 @@ jd_obj(S, Acc) ->
 
 jd_array(S, Acc) ->
     case jd(S) of
-        {Elem, ","++Rest} -> jd_obj(sp(Rest), [Elem | Acc]);
+        {Elem, ","++Rest} -> jd_array(sp(Rest), [Elem | Acc]);
         {Elem, "]"++Rest} -> {lists:reverse([Elem | Acc]), sp(Rest)}
     end.
 

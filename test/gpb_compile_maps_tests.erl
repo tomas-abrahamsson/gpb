@@ -399,15 +399,15 @@ defs_as_maps_means_no_include_of_gpb_hrl_test() ->
     ok = gpb_compile:string(
            dummy_defs_as_maps,
            Proto,
-           [defs_as_maps,
-            {file_op, [{write_file, fun(FName,Data) ->
-                                            case filename:extension(FName) of
-                                                ".erl" -> Self ! {data, Data};
-                                                _ -> ok
-                                            end,
-                                            ok
-                                    end},
-                       {get_cwd, fun() -> {ok, "/"} end}]}]),
+           gpb_compile_tests:ensure_default_file_op_opts(
+             [defs_as_maps,
+              {file_op_write_file, fun(FName,Data) ->
+                                           case filename:extension(FName) of
+                                               ".erl" -> Self ! {data, Data};
+                                               _ -> ok
+                                           end,
+                                           ok
+                                   end}])),
     {data,Bin} = ?recv({data,_}),
     %% Check that (only) one -include line is present:
     %% "dummy_defs_as_maps.hrl" (since no option msgs_as_maps)
@@ -512,6 +512,37 @@ defaults_for_unset_proto3_oneof_test() ->
     Msg = M:decode_msg(<<>>, 'Msg'),
     {0,_} = {maps:size(Msg),Msg},
     unload_code(M).
+
+decoding_should_merge_proto3_submsgs_test() ->
+    ModA = compile_iolist(
+             ["syntax='proto3';
+               message M { C c = 1; }
+               message C { uint32 x = 2; uint32 y = 3 }"],
+             [maps]),
+    Msg1 = #{c => #{x => 1}},
+    Msg2 = #{c => #{x => 0, y => 2}},
+
+    %% The type-default (x=0) does not override Msg1's value x=1
+    #{c := #{x := 1, y := 2}} = ModA:merge_msgs(Msg1, Msg2, 'M'),
+    BinA = <<(ModA:encode_msg(Msg1, 'M'))/binary,
+             (ModA:encode_msg(Msg2, 'M'))/binary>>,
+    #{c := #{x := 1, y := 2}} = ModA:decode_msg(BinA, 'M'),
+    unload_code(ModA),
+
+    %% But if the field is optional, then the type-default (x=0) _should_
+    %% override Msg1's value x=1
+    ModB = compile_iolist(
+             ["syntax='proto3';
+               message M { C c = 1; }
+               message C { optional uint32 x = 2; optional uint32 y = 3 }"],
+             [maps]),
+    #{c := #{x := 0, y := 2}} = ModB:merge_msgs(Msg1, Msg2, 'M'),
+    %%            ^
+    BinB = <<(ModB:encode_msg(Msg1, 'M'))/binary,
+             (ModB:encode_msg(Msg2, 'M'))/binary>>,
+    #{c := #{x := 0, y := 2}} = ModB:decode_msg(BinB, 'M'),
+    unload_code(ModB),
+    ok.
 
 %% -- translations
 %%-
@@ -745,14 +776,17 @@ type_syntax_for_required_fields_test() ->
 
 compile_to_string(Proto, Opts) ->
     Self = self(),
-    FileOps = [{write_file, fun(FName,Data) ->
-                                    case filename:extension(FName) of
-                                        ".erl" -> Self ! {data, Data};
-                                        _ -> ok
-                                    end,
-                                    ok
-                            end}],
-    ok = gpb_compile:string(some_module, Proto, [Opts | [{file_op, FileOps}]]),
+    FileOpOpts = [{file_op_write_file,
+                   fun(FName,Data) ->
+                           case filename:extension(FName) of
+                               ".erl" -> Self ! {data, Data};
+                               _ -> ok
+                           end,
+                           ok
+                   end}],
+    ok = gpb_compile:string(some_module, Proto,
+                            gpb_compile_tests:ensure_default_file_op_opts(
+                              Opts ++ FileOpOpts)),
     {data,Bin} = ?recv({data,_}),
     binary_to_list(Bin).
 

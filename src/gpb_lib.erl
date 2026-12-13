@@ -46,6 +46,7 @@
 -export([zip_for_non_opt_fields/2]).
 -export([any_field_is_sub_msg/1]).
 -export([any_field_is_repeated/1]).
+-export([any_field_is_defaulty/1]).
 -export([any_enum_field_exists/1]).
 -export([any_packed_field_exists/1]).
 -export([at_least_one_submsg_with_size_not_known_at_compile_time_exists/1]).
@@ -98,9 +99,11 @@
 -export([get_enum_macros_by_opts/1]).
 -export([is_target_major_version_at_least/2]).
 -export([target_has_nifs_directive/1]).
+-export(['target_has_base64:decode/2'/1]).
+-export(['target_has_is_integer/3'/1]).
 -export([current_otp_release/0]).
--export([proto2_type_default/3]).
--export([proto3_type_default/3]).
+-export([proto2_type_default/2]).
+-export([proto3_type_default/2]).
 -export([get_maps_key_type_by_opts/1]).
 -export([json_by_opts/1]).
 -export([json_object_format_by_opts/1]).
@@ -267,6 +270,12 @@ any_field_is_repeated(Fields) ->
               end,
               Fields).
 
+any_field_is_defaulty(Fields) ->
+    lists:any(fun(#?gpb_field{occurrence=Occ}) -> Occ == defaulty;
+                 (#gpb_oneof{}) -> false
+              end,
+              Fields).
+
 any_enum_field_exists(UsedTypes) ->
     sets:fold(fun({enum,_}, _Acc) -> true;
                  (_, Acc)         -> Acc
@@ -336,7 +345,7 @@ classify_field_merge_action(FieldDef) ->
         #?gpb_field{occurrence=defaulty, type={group, _}} -> msgmerge;
         #?gpb_field{occurrence=required}                  -> overwrite;
         #?gpb_field{occurrence=optional}                  -> overwrite;
-        #?gpb_field{occurrence=defaulty}                  -> overwrite;
+        #?gpb_field{occurrence=defaulty}                  -> cond_overwrite;
         #?gpb_field{occurrence=repeated}                  -> seqadd
     end.
 
@@ -350,7 +359,12 @@ flatten_oneof_fields([]) ->
 get_field_json_name(#?gpb_field{name=FName, opts=Opts}) ->
     case proplists:get_value(json_name, Opts) of
         undefined ->
-            lower_camel_case(atom_to_list(FName));
+            case atom_to_list(FName) of
+                [$_ | _] = S ->
+                    camel_case(S);
+                S ->
+                    lower_camel_case(S)
+            end;
         Name when is_list(Name) ->
             Name
     end.
@@ -987,22 +1001,33 @@ is_digit(_) -> false.
 target_has_nifs_directive(Opts) ->
     is_target_major_version_at_least(25, Opts).
 
-proto2_type_default(Type, Defs, Opts) ->
-    type_default(Type, Defs, Opts, fun gpb:proto2_type_default/2).
+%% The base64:decode/2 appeared in Erlang 26
+'target_has_base64:decode/2'(Opts) ->
+    is_target_major_version_at_least(26, Opts).
 
-proto3_type_default(Type, Defs, Opts) ->
-    type_default(Type, Defs, Opts, fun gpb:proto3_type_default/2).
+%% The auto-imported is_integer/3 guard/function appeared in Erlang 29
+'target_has_is_integer/3'(Opts) ->
+    is_target_major_version_at_least(29, Opts).
 
-type_default(Type, Defs, Opts, GetTypeDefault) ->
-    if Type == string ->
-            case get_strings_as_binaries_by_opts(Opts) of
-                true ->
-                    list_to_binary(GetTypeDefault(Type, Defs));
-                false ->
-                    GetTypeDefault(Type, Defs)
-            end;
-       Type /= string ->
-            GetTypeDefault(Type, Defs)
+proto2_type_default(Type, AnRes) ->
+    type_default(Type, AnRes, fun gpb:proto2_type_default/2).
+
+proto3_type_default(Type, AnRes) ->
+    type_default(Type, AnRes, fun gpb:proto3_type_default/2).
+
+type_default(Type,
+             #anres{enum_infos=EnumInfos, string_repr=StrRepr},
+             GetTypeDefault) ->
+    case Type of
+        string when StrRepr =:= binary ->
+            list_to_binary(GetTypeDefault(Type, []));
+        string when StrRepr =:= string ->
+            GetTypeDefault(Type, []);
+        {enum, EnumName} ->
+            #{EnumName := {Sym0, _V0}} = EnumInfos,
+            Sym0;
+        _ ->
+            GetTypeDefault(Type, [])
     end.
 
 get_maps_key_type_by_opts(Opts) ->

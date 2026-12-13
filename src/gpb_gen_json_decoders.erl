@@ -34,6 +34,14 @@
 -import(gpb_lib, [replace_term/2, replace_tree/2, replace_map_key/3,
                   splice_trees/2, repeat_clauses/2]).
 
+-define(I32_MIN, -2147483648). %%  2^32 - 1
+-define(I32_MAX, 2147483647).  %% -2^31
+-define(U32_MAX, 4294967296).  %%  2^31 - 1
+
+-define(I64_MIN, -9223372036854775808). %%  2^64 - 1
+-define(I64_MAX, 9223372036854775807).  %% -2^63
+-define(U64_MAX, 18446744073709551615). %%  2^63 - 1
+
 format_exports(Defs, Opts) ->
     DoNif = proplists:get_bool(nif, Opts),
     NoNif = not DoNif,
@@ -128,14 +136,14 @@ format_msg_decoders(Defs, AnRes, Opts) ->
       || gpb_lib:get_bypass_wrappers_by_opts(Opts)],
      [case {Type, test_proto3_wellknown(MsgName, MsgDef)} of
           {msg, {true, FormatterFn}} ->
-              FormatterFn(MsgName, MsgDef, Defs, AnRes, Opts);
+              FormatterFn(MsgName, MsgDef, AnRes, Opts);
           _ ->
-              format_msg_decoder(MsgName, MsgDef, Defs, AnRes, Opts)
+              format_msg_decoder(MsgName, MsgDef, AnRes, Opts)
       end
       || {Type, MsgName, MsgDef} <- gpb_lib:msgs_or_groups(Defs)],
      format_helpers(Defs, AnRes, Opts)].
 
-format_msg_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
+format_msg_decoder(MsgName, MsgDef, AnRes, Opts) ->
     %% Compared to decoding from protobuf wire-format (gpb_gen_decoders),
     %% We do not need to do any merging here intertwined with decoding.
     %% In Json, a key can occur only once.
@@ -153,7 +161,7 @@ format_msg_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
     TrUserDataVar = erl_syntax:variable("TrUserData"),
 
     TmpAnRes = set_field_pass_as_params_for_all_msgs(AnRes),
-    InitExprs1 = gpb_decoders_lib:init_exprs(MsgName, MsgDef, Defs,
+    InitExprs1 = gpb_decoders_lib:init_exprs(MsgName, MsgDef,
                                              TrUserDataVar, TmpAnRes, Opts),
     FieldInfos1 = gpb_decoders_lib:calc_field_infos(MsgDef, Opts),
     {InitExprs2, FieldInfos2} = defaultify_p3wellknowns(InitExprs1, MsgDef,
@@ -239,19 +247,25 @@ defaultify_p3wellknowns(InitExprs, MsgDef, FieldInfos, TrUserDataVar) ->
     %%   #{f3 => #{value => 0}}
     %% Ie for wrappers (at least), special handling for
     %% omitted values is needed.
+    %%
+    %% However for wellknown that are repeated, then don't add any special
+    %% handling at this level
     kunzip(
       lists:map(
-        fun({{FName, InitExpr, Occ}, #?gpb_field{type={msg,MsgName}}}) ->
+        fun({{FName, InitExpr, AugOcc},
+             #?gpb_field{type={msg,MsgName}, occurrence=FOccurrence}}) ->
                 case lists:member(MsgName, p3wellknown_wrappers()) of
-                    true ->
+                    true when FOccurrence =/= repeated ->
                         FnNameDefault = gpb_lib:mk_fn(fj_default_, MsgName),
                         InitExpr2 = mk_call(FnNameDefault, [TrUserDataVar]),
                         {FName, InitExpr2, needed};
+                    true when FOccurrence =:= repeated ->
+                        {FName, InitExpr, AugOcc};
                     false ->
-                        {FName, InitExpr, Occ}
+                        {FName, InitExpr, AugOcc}
                 end;
-           ({{FName, InitExpr, Occ}, _Field}) ->
-                {FName, InitExpr, Occ}
+           ({{FName, InitExpr, AugOcc}, _Field}) ->
+                {FName, InitExpr, AugOcc}
         end,
         lists:zip(kzip(InitExprs, FieldInfos), MsgDef))).
 
@@ -344,8 +358,9 @@ mk_check_null_decode_value_update_field_expr(
   JValueExpr, EMsgVar, TrUserDataVar,
   AnRes, Opts) ->
     JNull = gpb_lib:json_null(Opts),
+    OccurrenceOrMapfield = occurrence_or_mapfield(Occurrence, Type),
     DecExpr =
-        case occurrence_or_mapfield(Occurrence, Type) of
+        case OccurrenceOrMapfield of
             optional -> type_decode_expr(Type, JValueExpr, TrUserDataVar);
             defaulty -> type_decode_expr(Type, JValueExpr, TrUserDataVar);
             required -> type_decode_expr(Type, JValueExpr, TrUserDataVar);
@@ -354,7 +369,9 @@ mk_check_null_decode_value_update_field_expr(
             mapfield -> mapfield_decode_expr(MsgName, Field, JValueExpr,
                                              TrUserDataVar, AnRes)
         end,
-    if Type =:= {enum,'google.protobuf.NullValue'} ->
+    if Type =:= {enum,'google.protobuf.NullValue'},
+       OccurrenceOrMapfield =/= repeated,
+       OccurrenceOrMapfield =/= mapfield ->
             %% libprotobuf decodes to the enum for null, 0, 0.0 and for
             %% any string, but neither for booleans nor arrays nor the empty
             %% object. For other numbers, it is treated as if the field
@@ -564,14 +581,18 @@ map_key_type_decode_expr(bool, JValueExpr, TrUserDataVar) ->
 type_decode_expr(Type, JValueExpr, TrUserDataVar) ->
     case Type of
         Int32 when Int32 == sint32;
-                   Int32 == int32;
-                   Int32 == uint32 ->
-            ?expr(fj_int('Var'),
+                   Int32 == int32 ->
+            ?expr(fj_int_i32('Var'),
+                  [replace_tree('Var', JValueExpr)]);
+        uint32 ->
+            ?expr(fj_int_u32('Var'),
                   [replace_tree('Var', JValueExpr)]);
         Int64 when Int64 == sint64;
-                   Int64 == int64;
-                   Int64 == uint64 ->
-            ?expr(fj_int('Var'),
+                   Int64 == int64 ->
+            ?expr(fj_int_i64('Var'),
+                  [replace_tree('Var', JValueExpr)]);
+        uint64 ->
+            ?expr(fj_int_u64('Var'),
                   [replace_tree('Var', JValueExpr)]);
         bool ->
             ?expr(fj_bool('Var'),
@@ -581,13 +602,17 @@ type_decode_expr(Type, JValueExpr, TrUserDataVar) ->
             ?expr('fj_enum_<EName>'('Var'),
                   [replace_tree('Var', JValueExpr),
                    replace_term('fj_enum_<EName>', DecodeEnumFn)]);
-        Int32 when Int32 == fixed32;
-                   Int32 == sfixed32 ->
-            ?expr(fj_int('Var'),
+        fixed32 ->
+            ?expr(fj_int_u32('Var'),
                   [replace_tree('Var', JValueExpr)]);
-        Int64 when Int64 == fixed64;
-                   Int64 == sfixed64 ->
-            ?expr(fj_int('Var'),
+        sfixed32 ->
+            ?expr(fj_int_i32('Var'),
+                  [replace_tree('Var', JValueExpr)]);
+        fixed64 ->
+            ?expr(fj_int_u64('Var'),
+                  [replace_tree('Var', JValueExpr)]);
+        sfixed64 ->
+            ?expr(fj_int_i64('Var'),
                   [replace_tree('Var', JValueExpr)]);
         Float when Float == float;
                    Float == double ->
@@ -777,48 +802,48 @@ format_mapfield_helper(#anres{map_types=MapTypes}, Opts) ->
 test_proto3_wellknown(MsgName, _MsgDef) ->
     case MsgName of
         'google.protobuf.Duration' ->
-            {true, fun format_p3wellknown_duration_decoder/5};
+            {true, fun format_p3wellknown_duration_decoder/4};
         'google.protobuf.Timestamp' ->
-            {true, fun format_p3wellknown_timestamp_decoder/5};
+            {true, fun format_p3wellknown_timestamp_decoder/4};
         'google.protobuf.DoubleValue' ->
-            {true, fun format_p3wellknown_wrapper_decoder/5};
+            {true, fun format_p3wellknown_wrapper_decoder/4};
         'google.protobuf.FloatValue' ->
-            {true, fun format_p3wellknown_wrapper_decoder/5};
+            {true, fun format_p3wellknown_wrapper_decoder/4};
         'google.protobuf.Int64Value' ->
-            {true, fun format_p3wellknown_wrapper_decoder/5};
+            {true, fun format_p3wellknown_wrapper_decoder/4};
         'google.protobuf.UInt64Value' ->
-            {true, fun format_p3wellknown_wrapper_decoder/5};
+            {true, fun format_p3wellknown_wrapper_decoder/4};
         'google.protobuf.Int32Value' ->
-            {true, fun format_p3wellknown_wrapper_decoder/5};
+            {true, fun format_p3wellknown_wrapper_decoder/4};
         'google.protobuf.UInt32Value' ->
-            {true, fun format_p3wellknown_wrapper_decoder/5};
+            {true, fun format_p3wellknown_wrapper_decoder/4};
         'google.protobuf.BoolValue' ->
-            {true, fun format_p3wellknown_wrapper_decoder/5};
+            {true, fun format_p3wellknown_wrapper_decoder/4};
         'google.protobuf.StringValue' ->
-            {true, fun format_p3wellknown_wrapper_decoder/5};
+            {true, fun format_p3wellknown_wrapper_decoder/4};
         'google.protobuf.BytesValue' ->
-            {true, fun format_p3wellknown_wrapper_decoder/5};
+            {true, fun format_p3wellknown_wrapper_decoder/4};
         'google.protobuf.Struct' ->
-            {true, fun format_p3wellknown_struct_decoder/5};
+            {true, fun format_p3wellknown_struct_decoder/4};
         'google.protobuf.Value' ->
-            {true, fun format_p3wellknown_value_decoder/5};
+            {true, fun format_p3wellknown_value_decoder/4};
         'google.protobuf.ListValue' ->
-            {true, fun format_p3wellknown_list_value_decoder/5};
+            {true, fun format_p3wellknown_list_value_decoder/4};
         'google.protobuf.Empty' ->
-            {true, fun format_p3wellknown_empty_decoder/5};
+            {true, fun format_p3wellknown_empty_decoder/4};
         'google.protobuf.FieldMask' ->
-            {true, fun format_p3wellknown_field_mask_decoder/5};
+            {true, fun format_p3wellknown_field_mask_decoder/4};
         _ ->
             false
     end.
 
-format_p3wellknown_duration_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
+format_p3wellknown_duration_decoder(MsgName, MsgDef, AnRes, Opts) ->
     %% Examples: "1.000340012s", "1s"
     %%
     %% 'Generated output always contains 0, 3, 6, or 9 fractional digits,
     %% depending on required precision, followed by the suffix "s".'
     FnName = gpb_lib:mk_fn(from_json_msg_, MsgName),
-    FieldInfos = field_info_trees(MsgName, MsgDef, Defs, AnRes, Opts),
+    FieldInfos = field_info_trees(MsgName, MsgDef, AnRes, Opts),
     [gpb_codegen:format_fn(
        FnName,
        fun(Str, TrUserData) ->
@@ -878,7 +903,7 @@ format_p3wellknown_duration_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
        []),
      ""].
 
-format_p3wellknown_timestamp_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
+format_p3wellknown_timestamp_decoder(MsgName, MsgDef, AnRes, Opts) ->
     %% Example: "1972-01-01T10:00:20.021Z"
     %%
     %% '0, 3, 6, or 9 fractional digits.', 'Offsets other than "Z" are also
@@ -888,7 +913,7 @@ format_p3wellknown_timestamp_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
     %% assume 2-digit years are actually 2-digit years ie in the first
     %% century AD, ie century is not guessed.
     FnName = gpb_lib:mk_fn(from_json_msg_, MsgName),
-    FieldInfos = field_info_trees(MsgName, MsgDef, Defs, AnRes, Opts),
+    FieldInfos = field_info_trees(MsgName, MsgDef, AnRes, Opts),
     [gpb_codegen:format_fn(
        FnName,
        fun(Str, TrUserData) ->
@@ -996,11 +1021,11 @@ format_p3wellknown_timestamp_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
        end),
      ""].
 
-format_p3wellknown_wrapper_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
+format_p3wellknown_wrapper_decoder(MsgName, MsgDef, AnRes, Opts) ->
     FnName = gpb_lib:mk_fn(from_json_msg_, MsgName),
     [#?gpb_field{type=Type}] = MsgDef,
     DecodeJExpr = type_decode_expr(Type, ?expr(Value), ?expr(_TrUserData)),
-    FieldInfos = field_info_trees(MsgName, MsgDef, Defs, AnRes, Opts),
+    FieldInfos = field_info_trees(MsgName, MsgDef, AnRes, Opts),
     [gpb_codegen:format_fn(
        FnName,
        fun(Value, TrUserData) ->
@@ -1013,7 +1038,7 @@ format_p3wellknown_wrapper_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
         replace_term('MsgName', MsgName),
         replace_tree('field-infos', FieldInfos)])].
 
-format_p3wellknown_struct_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
+format_p3wellknown_struct_decoder(MsgName, MsgDef, AnRes, Opts) ->
     FnName = gpb_lib:mk_fn(from_json_msg_, MsgName),
     [#?gpb_field{type={map,_,_}}=Field] = MsgDef,
     %% Decoding of map fields is special in that it automatically
@@ -1022,7 +1047,7 @@ format_p3wellknown_struct_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
     %% So use a field-infos with no translation.
     DecodeJExpr = mapfield_decode_expr(MsgName, Field, ?expr(JValue),
                                        ?expr(TrUserData), AnRes),
-    FieldInfos = field_info_trees_no_tr(MsgDef, Defs, Opts),
+    FieldInfos = field_info_trees_no_tr(MsgDef, AnRes, Opts),
     [gpb_codegen:format_fn(
        FnName,
        fun(JValue, TrUserData) ->
@@ -1035,7 +1060,7 @@ format_p3wellknown_struct_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
         replace_term('MsgName', MsgName),
         replace_tree('field-infos', FieldInfos)])].
 
-format_p3wellknown_value_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
+format_p3wellknown_value_decoder(MsgName, MsgDef, AnRes, Opts) ->
     FnName = gpb_lib:mk_fn(from_json_msg_, MsgName),
     TypeNull = {enum, 'google.protobuf.NullValue'},
     TypeStruct = {msg, 'google.protobuf.Struct'},
@@ -1089,7 +1114,7 @@ format_p3wellknown_value_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
             DummyType = {msg,MsgName},
             PF = #?gpb_field{name=FName, type=DummyType, rnum=RNum,
                              occurrence=required},
-            PFieldInfos = field_info_trees(MsgName, [PF], Defs, AnRes, Opts),
+            PFieldInfos = field_info_trees(MsgName, [PF], AnRes, Opts),
             JValue = ?expr(JValue),
             gpb_codegen:format_fn(
               FnName,
@@ -1130,11 +1155,11 @@ value_guard_maker(struct_value, {msg,'google.protobuf.Struct'}, Opts) ->
 value_guard_maker(list_value, {msg,'google.protobuf.ListValue'}, Opts) ->
     fun(JVar) -> mk_is_jarray_guard(JVar, Opts) end.
 
-format_p3wellknown_list_value_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
+format_p3wellknown_list_value_decoder(MsgName, MsgDef, AnRes, Opts) ->
     FnName = gpb_lib:mk_fn(from_json_msg_, MsgName),
     [#?gpb_field{type=Type}] = MsgDef,
     DecodeJExpr = type_decode_expr(Type, ?expr(Elem), ?expr(TrUserData)),
-    FieldInfos = field_info_trees(MsgName, MsgDef, Defs, AnRes, Opts),
+    FieldInfos = field_info_trees(MsgName, MsgDef, AnRes, Opts),
     [gpb_codegen:format_fn(
        FnName,
        fun(JList, TrUserData) ->
@@ -1147,7 +1172,7 @@ format_p3wellknown_list_value_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
         replace_term('MsgName', MsgName),
         replace_tree('field-infos', FieldInfos)])].
 
-format_p3wellknown_empty_decoder(MsgName, _MsgDef, _Defs, _AnRes, _Opts) ->
+format_p3wellknown_empty_decoder(MsgName, _MsgDef, _AnRes, _Opts) ->
     FnName = gpb_lib:mk_fn(from_json_msg_, MsgName),
     [gpb_codegen:format_fn(
        FnName,
@@ -1156,9 +1181,9 @@ format_p3wellknown_empty_decoder(MsgName, _MsgDef, _Defs, _AnRes, _Opts) ->
        end,
        [replace_term('MsgName', MsgName)])].
 
-format_p3wellknown_field_mask_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
+format_p3wellknown_field_mask_decoder(MsgName, MsgDef, AnRes, Opts) ->
     FnName = gpb_lib:mk_fn(from_json_msg_, MsgName),
-    FieldInfos = field_info_trees(MsgName, MsgDef, Defs, AnRes, Opts),
+    FieldInfos = field_info_trees(MsgName, MsgDef, AnRes, Opts),
     [gpb_codegen:format_fn(
        FnName,
        fun(JStr, TrUserData) ->
@@ -1249,10 +1274,19 @@ format_p3wellknown_field_mask_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
                fj_unlcc(S, i, "")
        end),
      gpb_codegen:format_fn(
+       %% For plain field _NAMES_, there's a special case when the field
+       %% name has one leading underscore: _field_name -> FieldName.
+       %%
+       %% For field _MASKS_ in protobuf, the behaviour differs by version:
+       %%   probably up to (3.)21.12: fieldMask
+       %%   in at least    23.4       FieldMask
+       %% Go FieldMask -> _field_mask, let's hope this stays stable.
        fj_unlcc,
        fun([U | Tl], State, Acc) when $A =< U, U =< $Z ->
                if State =:= l, hd(Acc) =/= $_ ->
                        call_self(Tl, u, [fj_lowercase(U), $_ | Acc]);
+                  State =:= i, Acc == "" ->
+                       call_self(Tl, u, [fj_lowercase(U), $_]);
                   true ->
                        call_self(Tl, u, [fj_lowercase(U) | Acc])
                end;
@@ -1273,10 +1307,10 @@ format_p3wellknown_field_mask_decoder(MsgName, MsgDef, Defs, AnRes, Opts) ->
        end),
      ""].
 
-field_info_trees(MsgName, Fields, Defs, AnRes, Opts) ->
+field_info_trees(MsgName, Fields, AnRes, Opts) ->
     erl_syntax:list(
       [begin
-           Default = gpb_lib:proto3_type_default(Type, Defs, Opts),
+           Default = gpb_lib:proto3_type_default(Type, AnRes),
            erl_syntax:tuple(
              [map_key(FName, Opts),
               erl_syntax:integer(RNum),
@@ -1285,10 +1319,10 @@ field_info_trees(MsgName, Fields, Defs, AnRes, Opts) ->
        end
        || #?gpb_field{name=FName, rnum=RNum, type=Type}=Field <- Fields]).
 
-field_info_trees_no_tr(Fields, Defs, Opts) ->
+field_info_trees_no_tr(Fields, AnRes, Opts) ->
     erl_syntax:list(
       [begin
-           Default = gpb_lib:proto3_type_default(Type, Defs, Opts),
+           Default = gpb_lib:proto3_type_default(Type, AnRes),
            erl_syntax:tuple(
              [map_key(FName, Opts),
               erl_syntax:integer(RNum),
@@ -1373,8 +1407,9 @@ fun_expr(FnName, Arity) ->
 
 %%% -- other helpers --
 format_json_type_helpers(Defs, #anres{used_types=UsedTypes}, Opts) ->
+    IsTypeUsed = fun(Type) -> gpb_lib:smember(Type, UsedTypes) end,
     StrBin = gpb_lib:get_strings_as_binaries_by_opts(Opts),
-    NeedIntType = lists:any(fun(T) -> gpb_lib:smember(T, UsedTypes) end,
+    NeedIntType = lists:any(IsTypeUsed,
                             [sint32, int32, uint32,
                              sint64, int64, uint64,
                              fixed32, sfixed32,
@@ -1388,21 +1423,68 @@ format_json_type_helpers(Defs, #anres{used_types=UsedTypes}, Opts) ->
                               [float, double]),
     NeedStringType = gpb_lib:smember(string, UsedTypes),
     NeedBytesType = gpb_lib:smember(bytes, UsedTypes),
-    [[[%% If the only integer would be in eg google.protobuf.Duration,
-       %% which has a specialized string format, then this function may
-       %% turn out unused.
-       gpb_lib:nowarn_unused_function(fj_int, 1),
+    [[begin
+          FnName = gpb_lib:mk_fn(fj_int, FnSuffix),
+          %% If the only integer would be in eg google.protobuf.Duration,
+          %% which has a specialized string format, then this function may
+          %% turn out unused.
+          [gpb_lib:nowarn_unused_function(FnName, 1),
+           gpb_codegen:format_fn(
+             FnName,
+             %% Leading plus and leading zeros are allowed by protobuf json if
+             %% the rest forms an integer (this is in contrast to the JSON
+             %% RFC7159). No octal representation is assumed by protobuf when
+             %% there's leading zeros.
+             %%
+             %% Also "[e]xponent notation (such as 1e2) is accepted in both
+             %% quoted and unquoted forms."
+             fun(N) when is_integer(N) ->
+                     fj_range_checked_int(N, 'Min', 'Max');
+                (F) when is_float(F) -> % as a float is also ok
+                     fj_range_checked_int(round(F), 'Min', 'Max');
+                (S) when is_binary(S) ->
+                     fj_range_checked_int(fj_str_to_int(S), 'Min', 'Max');
+                (S) when is_list(S) ->
+                     fj_range_checked_int(fj_str_to_int(list_to_binary(S)),
+                                          'Min', 'Max')
+             end,
+             [replace_term('Min', Min),
+              replace_term('Max', Max)])]
+      end
+      || {IntTypes, FnSuffix, Min, Max}
+             <- [{[sint32, int32, sfixed32], '_i32', ?I32_MIN, ?I32_MAX},
+                 {[uint32, fixed32],         '_u32',        0, ?U32_MAX},
+                 {[sint64, int64, sfixed64], '_i64', ?I64_MIN, ?I64_MAX},
+                 {[uint64, fixed64],         '_u64',        0, ?U64_MAX}],
+         lists:any(IsTypeUsed, IntTypes)],
+     [[gpb_lib:nowarn_unused_function(fj_str_to_int, 1),
        gpb_codegen:format_fn(
-        fj_int,
-        %% Leading zeros are not allowed according to RFC7159,
-        %% so no octal representation decoding or anything such is needed.
-        fun(N) when is_integer(N) ->
-                N;
-           (S) when is_binary(S) ->
-                list_to_integer(binary_to_list(S));
-           (S) when is_list(S) ->
-                list_to_integer(S)
-        end)] || NeedIntType],
+         fj_str_to_int,
+         fun(S) ->
+                 case fj_d_num2e(S, integer, <<>>) of
+                     N when is_integer(N) -> N;
+                     F when is_float(F) -> round(F)
+                 end
+         end),
+       gpb_lib:nowarn_unused_function(fj_range_checked_int, 3),
+       case gpb_lib:'target_has_is_integer/3'(Opts) of
+           true ->
+               gpb_codegen:format_fn(
+                 fj_range_checked_int,
+                 fun(N, Min, Max) when is_integer(N, Min, Max) ->
+                         N;
+                    (N, _, _) ->
+                         error({invalid_int_value, N})
+                 end);
+           false ->
+               gpb_codegen:format_fn(
+                 fj_range_checked_int,
+                 fun(N, Min, Max) when is_integer(N), Min =< N, N =< Max ->
+                         N;
+                    (N, _, _) ->
+                         error({invalid_int_value, N})
+                 end)
+       end] || NeedIntType],
      [[%% Avoid warning when messages contain only eg google.protobuf.Value,
        %% which is decoded specially.
        gpb_lib:nowarn_unused_function(fj_bool,1),
@@ -1498,53 +1580,57 @@ format_json_type_helpers(Defs, #anres{used_types=UsedTypes}, Opts) ->
                  end)]
       end
       || NeedEnumType],
-     [[%% float with helper
+     [[%% float
        gpb_lib:nowarn_unused_function(fj_float, 1),
        gpb_codegen:format_fn(
          fj_float,
          fun(N) when is_integer(N) -> float(N);
             (N) when is_float(N) -> N;
-            (S) when is_binary(S) -> call_self(binary_to_list(S));
-            ("NaN") -> nan;
-            ("Infinity") -> infinity;
-            ("-Infinity") -> '-infinity';
-            (S) when is_list(S) ->
-                 case fj_d_num2e(S, integer, "") of
-                     {integer, S2} -> float(list_to_integer(S2));
-                     {float, S2}   -> list_to_float(S2)
+            (S) when is_list(S) -> call_self(unicode:characters_to_binary(S));
+            (<<"NaN">>) -> nan;
+            (<<"Infinity">>) -> infinity;
+            (<<"-Infinity">>) -> '-infinity';
+            (B) when is_binary(B) ->
+                 case fj_d_num2e(B, integer, <<>>) of
+                     I when is_integer(I)  -> float(I);
+                     F when is_float(F) -> F
                  end
-         end),
+         end)] || NeedFloatType],
+     [[%% helper common for integers and floats
        gpb_lib:nowarn_unused_function(fj_d_num2e, 3),
        gpb_codegen:format_fn(
          fj_d_num2e,
-         fun("-"++Rest, St, Acc) ->
-                 call_self(Rest, St, "-" ++ Acc);
-            ("+"++Rest, St, ""=Acc) ->
+         fun(<<"-", Rest/binary>>, St, Acc) ->
+                 call_self(Rest, St, <<Acc/binary, "-">>);
+            (<<"+", Rest/binary>>, St, <<>> = Acc) ->
                  %% Ignore leading plus
                  call_self(Rest, St, Acc);
-            ([D | Rest], St, Acc) when $0 =< D, D =< $9 ->
-                 call_self(Rest, St, [D | Acc]);
-            ("."++_ = S, _, Acc) when Acc =:= ""; Acc =:= "-" ->
+            (<<D,  Rest/binary>>, St, Acc) when $0 =< D, D =< $9 ->
+                 call_self(Rest, St, <<Acc/binary, D>>);
+            (<<".", _/binary>> = B, _, Acc) when Acc =:= <<>>;
+                                                 Acc =:= <<"-">> ->
                  %% Initial leading decimal point: prepend a leading zero
                  %% and continue processing
-                 call_self(S, float, "0" ++ Acc);
-            ("."++[D|_] = S, _, Acc) when $0 =< D, D =< $9 ->
+                 call_self(B, float, <<Acc/binary, "0">>);
+            (<<".", D, _/binary>> = B, _, Acc) when $0 =< D, D =< $9 ->
                  %% A decimal point: the rest (if wellformed as per rfc 7159)
                  %% will be parseable as an erlang float
-                 {float, lists:reverse(Acc, S)};
-            ("."++Rest, _, Acc) ->
+                 binary_to_float(<<Acc/binary, B/binary>>);
+            (<<".", Rest/binary>>, _, Acc) ->
                  %% A decimal point followed by non-digit (exponent or
                  %% or end  of string): Turn "." into ".0" to make
                  %% it parseable as an Erlang float
-                 {float, lists:reverse(Acc, ".0" ++ Rest)};
-            ([E | _]=Rest, integer, Acc) when E == $e; E == $E ->
+                 binary_to_float(<<Acc/binary, ".0", Rest/binary>>);
+            (<<E, _/binary>> = Rest, integer, Acc) when E == $e; E == $E ->
                  %% Exponent: not preceded by a decimal point:
                  %% add ".0" before the exponent, and it will (if wellformed)
                  %% be parseable as an erlang float
-                 {float, lists:reverse(Acc, ".0"++Rest)};
-            ("", St, Acc) ->
-                 {St, lists:reverse(Acc)}
-         end)] || NeedFloatType],
+                 binary_to_float(<<Acc/binary, ".0", Rest/binary>>);
+            (<<>>, St, Acc) ->
+                 if St =:= float -> binary_to_float(Acc);
+                    St =:= integer -> binary_to_integer(Acc)
+                 end
+         end)] || (NeedFloatType orelse NeedIntType)],
      [[%% String
        case StrBin of
            true ->
@@ -1560,17 +1646,72 @@ format_json_type_helpers(Defs, #anres{used_types=UsedTypes}, Opts) ->
                          unicode:characters_to_list(S)
                  end)
        end || NeedStringType]],
-     [gpb_codegen:format_fn(
-        fj_bytes,
-        fun(S) when is_binary(S); is_list(S) ->
-                %% Convert any url-safe encoding to normal base64 encoding
-                B64 = <<<<if C =:= $- -> $+;
-                             C =:= $_ -> $/;
-                             true -> C
-                          end>>
-                        || <<C>> <= iolist_to_binary(S)>>,
-                base64:decode(B64)
-        end) || NeedBytesType]].
+     [case gpb_lib:'target_has_base64:decode/2'(Opts) of
+          true ->
+              [gpb_codegen:format_fn(
+                 fj_bytes,
+                 fun(S) when is_binary(S); is_list(S) ->
+                         Opts = case fj_get_base64_alhabet(S, undefined) of
+                                    standard ->
+                                        #{mode => standard, padding => false};
+                                    urlsafe ->
+                                        #{mode => urlsafe, padding => false}
+                                end,
+                         %% base64:decode allows whitespace, but protobuf
+                         %% does not. It also requires last bits before padding
+                         %% to be 0, but base64:decode does not (example: aw==
+                         %% versus ax==, the latter lands a bit in the padding)
+                         %%
+                         %% Neither base64:decode/2 nor protobuf accepts input
+                         %% to contain mixed standard and url-safe characters.
+                         base64:decode(S, Opts)
+                 end),
+               gpb_codegen:format_fn(
+                 fj_get_base64_alhabet,
+                 fun(<<C, Rest/bits>>, Curr) when C =:= $-; C =:= $_ ->
+                         if Curr =:= urlsafe -> call_self(Rest, Curr);
+                            Curr =:= undefined -> call_self(Rest, urlsafe);
+                            Curr =:= standard -> error(mixed_base64_alphabets)
+                         end;
+                    (<<C, Rest/bits>>, Curr) when C =:= $+; C =:= $/ ->
+                         if Curr =:= standard -> call_self(Rest, Curr);
+                            Curr =:= undefined -> call_self(Rest, standard);
+                            Curr =:= urlsafe -> error(mixed_base64_alphabets)
+                         end;
+                    (<<_, Rest/bits>>, Curr) ->
+                         call_self(Rest, Curr);
+                    (<<>>, Curr) ->
+                         if Curr =:= undefined -> standard;
+                            true -> Curr
+                         end
+                 end)];
+          false ->
+              [gpb_codegen:format_fn(
+                 fj_bytes,
+                 fun(S) when is_binary(S); is_list(S) ->
+                         %% Convert any url-safe encoding to normal base64
+                         %% encoding.% Should ideally only accept either
+                         %% standard or url-safe, not a mix.
+                         B64 = <<<<if C =:= $- -> $+;
+                                      C =:= $_ -> $/;
+                                      true -> C
+                                   end>>
+                                 || <<C>> <= iolist_to_binary(S)>>,
+                         base64:decode(fj_ensure_base64_padded(B64))
+                 end),
+               gpb_codegen:format_fn(
+                 fj_ensure_base64_padded,
+                 fun(B) ->
+                         Len = byte_size(B),
+                         RequiredLen = ((Len + 3) div 4) * 4,
+                         PadLen = RequiredLen - Len,
+                         if PadLen =:= 0 -> B;
+                            PadLen =:= 1 -> <<B/binary, "=">>;
+                            PadLen =:= 2 -> <<B/binary, "==">>;
+                            PadLen =:= 3 -> <<B/binary, "===">>
+                         end
+                 end)]
+      end || NeedBytesType]].
 
 
 mk_is_jstring_guard(Var, Opts) ->
@@ -1620,22 +1761,24 @@ format_json_p3wellknown_helpers(Defs, AnRes, Opts) ->
            (S) when is_list(S) -> S
         end) || NeedsEnsureList],
      [begin
-          FieldInfos = field_info_trees(MsgName, MsgDef, Defs, AnRes, Opts),
-          gpb_codegen:format_fn(
-            gpb_lib:mk_fn(fj_default_, MsgName),
-            fun(TrUserData) ->
-                    fj_mk_msg(['value,...'], 'MsgName', 'field-infos',
-                              TrUserData)
-            end,
-            [splice_trees(
-               'value,...',
-               [begin
-                    Default = gpb_lib:proto3_type_default(Type, Defs, Opts),
-                    erl_syntax:abstract(Default)
-                end
-                || #?gpb_field{type=Type} <- MsgDef]),
-             replace_term('MsgName', MsgName),
-             replace_tree('field-infos', FieldInfos)])
+          FieldInfos = field_info_trees(MsgName, MsgDef, AnRes, Opts),
+          FnName = gpb_lib:mk_fn(fj_default_, MsgName),
+          [gpb_lib:nowarn_unused_function(FnName, 1),
+           gpb_codegen:format_fn(
+             FnName,
+             fun(TrUserData) ->
+                     fj_mk_msg(['value,...'], 'MsgName', 'field-infos',
+                               TrUserData)
+             end,
+             [splice_trees(
+                'value,...',
+                [begin
+                     Default = gpb_lib:proto3_type_default(Type, AnRes),
+                     erl_syntax:abstract(Default)
+                 end
+                 || #?gpb_field{type=Type} <- MsgDef]),
+              replace_term('MsgName', MsgName),
+              replace_tree('field-infos', FieldInfos)])]
       end
       || {{msg,MsgName},MsgDef} <- Defs,
          lists:member(MsgName, p3wellknown_wrappers())],

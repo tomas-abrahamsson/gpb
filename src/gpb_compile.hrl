@@ -26,6 +26,9 @@
                                                         optional |
                                                         required},
           has_p3_opt_strings  :: boolean(),
+          enum_infos          :: #{EnumName :: atom() => {Sym0::atom(),
+                                                          V0 :: integer()}},
+          string_repr         :: string | binary,
           unknowns_info       :: both_with_and_without_field_for_unknowns |
                                  all_are_without_field_for_unknowns |
                                  all_are_with_field_for_unknowns |

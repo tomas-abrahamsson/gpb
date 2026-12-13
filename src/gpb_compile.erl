@@ -4525,8 +4525,16 @@ format_erl(Mod, Defs, DefsNoRenamings, DefsForIntrospect,
        [[gpb_gen_encoders:format_encoders_top_function(Defs, AnRes, Opts),
          "\n",
          if DoNif ->
-                 ?f("~s~n", [gpb_gen_nif:format_nif_encoder_error_wrappers(
-                               Defs, AnRes, Opts)]);
+                 [gpb_gen_nif:format_nif_encoder_error_wrappers(Defs, AnRes,
+                                                                Opts),
+                  "\n",
+                  if DoMergers ->
+                          %% Mergers need the generated is_empty_string/1
+                          gpb_gen_encoders:format_aux_common_encoders(
+                            Defs, AnRes, Opts);
+                     true ->
+                          ""
+                  end];
             not DoNif ->
                  [gpb_gen_encoders:format_msg_encoders(Defs, AnRes, Opts,
                                                        true),
@@ -4982,16 +4990,17 @@ possibly_write_file(_FileName, '$not_generated', _Opts) ->
     ok.
 
 file_op(FnName, Args, Opts) ->
-    case proplists:get_value(file_op, Opts) of
+    FileOpOptName= case FnName of
+                       read_file      -> file_op_read_file;
+                       read_file_info -> file_op_read_file_info;
+                       write_file     -> file_op_write_file;
+                       get_cwd        -> file_op_get_cwd
+                   end,
+    case proplists:get_value(FileOpOptName, Opts) of
         undefined ->
             apply(file, FnName, Args);
-        Ops ->
-            case proplists:get_value(FnName, Ops) of
-                undefined ->
-                    apply(file, FnName, Args);
-                Fn ->
-                    apply(Fn, Args)
-            end
+        Fn when is_function(Fn) ->
+            apply(Fn, Args)
     end.
 
 possibly_probe_defs(Defs, Opts) ->

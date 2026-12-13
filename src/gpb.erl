@@ -627,6 +627,8 @@ add_field(Value, FieldDef, false=_IsOneof, MsgDefs, Record) ->
             merge_field_msg(RNum, Value, Record, MsgDefs);
         #?gpb_field{rnum = RNum, occurrence = optional, type = {msg,_Name}}->
             merge_field_msg(RNum, Value, Record, MsgDefs);
+        #?gpb_field{rnum = RNum, occurrence = defaulty, type = {msg,_Name}}->
+            merge_field_msg(RNum, Value, Record, MsgDefs);
         #?gpb_field{rnum = RNum, occurrence = required, type = {group,_Name}}->
             merge_field_group(RNum, Value, Record, MsgDefs);
         #?gpb_field{rnum = RNum, occurrence = optional, type = {group,_Name}}->
@@ -690,7 +692,13 @@ append_to_map(RNum, {Key, _Value}=NewItem, Record) ->
 %% <dl>
 %%   <dt>integers, floats, booleans, strings,  bytes and enums</dt>
 %%   <dd>If the field is set in M2, it overwrites
-%%       any field in M1.</dd>
+%%       any field in M1. For proto3 there are some more cases:
+%%       <pre><![CDATA[
+%%         field declaration             value to merge    result
+%%         <type> field = <n>            <type-default>    M1's value is kept
+%%         <type> field = <n>            other value       M2's value is used
+%%         optional <type> field = <n>   any value         M2's value is used
+%%       ]]></pre></dd>
 %%
 %%   <dt>Repeated fields</dt>
 %%   <dd>Elements of the field in M2 are appended to that of M1</dd>
@@ -723,15 +731,17 @@ merge_msgs(PrevMsg, NewMsg, MsgDefs) ->
 
 merge_msgs2(PrevMsg, NewMsg, MsgDefs)
   when element(1,PrevMsg) == element(1,NewMsg) ->
-    Key = {msg,element(1,PrevMsg)},
-    merge_m_g_aux(PrevMsg, NewMsg, Key, MsgDefs).
+    MsgName = element(1,PrevMsg),
+    Key = {msg, MsgName},
+    IsProto3Msg = is_msg_proto3(MsgName, MsgDefs),
+    merge_m_g_aux(PrevMsg, NewMsg, Key, IsProto3Msg, MsgDefs).
 
 merge_groups(PrevGroup, NewGroup, MsgDefs)
   when element(1,PrevGroup) == element(1,NewGroup) ->
     Key = {group,element(1,PrevGroup)},
-    merge_m_g_aux(PrevGroup, NewGroup, Key, MsgDefs).
+    merge_m_g_aux(PrevGroup, NewGroup, Key, false, MsgDefs).
 
-merge_m_g_aux(PrevMsg, NewMsg, Key, MsgDefs) ->
+merge_m_g_aux(PrevMsg, NewMsg, Key, IsProto3Msg, MsgDefs) ->
     MsgDef = keyfetch(Key, MsgDefs),
     lists:foldl(
       fun(#?gpb_field{rnum=RNum, occurrence=repeated, type=Type}, AccRecord) ->
@@ -772,6 +782,15 @@ merge_m_g_aux(PrevMsg, NewMsg, Key, MsgDefs) ->
                       MergedSubGroup = merge_groups(PrevSubGroup, NewSubGroup,
                                                     MsgDefs),
                       setelement(RNum, AccRecord, MergedSubGroup)
+              end;
+         (#?gpb_field{rnum=RNum, type=Type, occurrence=Occ}, AccRecord)
+            when IsProto3Msg,
+                 Occ =:= defaulty ->
+              TypeDefault = proto3_type_default(Type, MsgDefs),
+              case element(RNum, NewMsg) of
+                  undefined   -> AccRecord;
+                  TypeDefault -> AccRecord;
+                  NewValue    -> setelement(RNum, AccRecord, NewValue)
               end;
          (#?gpb_field{rnum=RNum}, AccRecord) ->
               case element(RNum, NewMsg) of
