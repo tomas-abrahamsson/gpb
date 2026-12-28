@@ -139,8 +139,9 @@ init_exprs(MsgName, MsgDef, TrUserDataVar, AnRes, Opts)->
     [{FName, Expr} || {FName, P, Expr} <- ExprInfos2,
                       lists:member(P, Presences)].
 
-is_msg_type({msg,_}) -> true;
-is_msg_type(_)       -> false.
+is_msg_type({msg,_})   -> true;
+is_msg_type({group,_}) -> true;
+is_msg_type(_)         -> false.
 
 %% @doc Generate an expression `#record{field_1 = R1, ... field_n=RN} = Msg',
 %% and return it and also its constituent parts:
@@ -231,6 +232,9 @@ calc_field_infos(MsgDef, Opts) ->
 field_infos(MsgDef, FlattenOnoef) ->
     [case Field of
          #?gpb_field{name=FName, type={msg,_}} ->
+             {FName, optional};
+         #?gpb_field{name=FName, type={group,_}, occurrence=Occurrence}
+           when Occurrence /= repeated ->
              {FName, optional};
          #?gpb_field{name=FName, occurrence=defaulty} ->
              %% On finalization, treat proto3 (scalar) fields as

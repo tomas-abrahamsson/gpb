@@ -331,7 +331,8 @@ format_field_merge_expr(#?gpb_field{name=FName, occurrence=Occur}=Field,
     end;
 format_field_merge_expr(#gpb_oneof{name=CFName, fields=OFields},
                         PF, NF, MsgName, AnRes, Opts) ->
-    case [OField || #?gpb_field{type={msg,_}}=OField <- OFields] of
+    case [OField || #?gpb_field{type={MsgOrGroup,_}}=OField <- OFields,
+                    MsgOrGroup == msg orelse MsgOrGroup == group] of
         [] ->
             case gpb_lib:get_mapping_and_unset_by_opts(Opts) of
                 #maps{unset_optional=omitted, oneof=flat} ->
@@ -347,7 +348,7 @@ format_field_merge_expr(#gpb_oneof{name=CFName, fields=OFields},
                             MsgName, F, {true, CFName}, AnRes),
                      {OFName, Tr, gpb_lib:mk_fn(merge_msg_, M2Name)}
                  end
-                 || #?gpb_field{name=OFName, type={msg,M2Name}}=F <- MOFields],
+                 || #?gpb_field{name=OFName, type={_, M2Name}}=F <- MOFields],
             case gpb_lib:get_mapping_and_unset_by_opts(Opts) of
                 #maps{unset_optional=omitted, oneof=flat} ->
                     Keys = gpb_lib:get_field_names(OFields),

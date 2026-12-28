@@ -589,6 +589,63 @@ empty_group_test() ->
     EGroup = M:encode_msg({'Quz',{'Quz.E'}}),
     unload_code(M).
 
+nested_groups_with_same_field_number_test() ->
+    Proto = "syntax = 'proto2';
+             message M {
+               optional group G = 1 {
+                 optional group G = 1 { optional int32 a = 2; }
+                 optional int32 b = 3;
+               }
+               optional int32 c = 4;
+             }
+             message Small { optional int32 c = 4; }",
+    M = compile_iolist(Proto),
+    Defs = parse_to_proto_defs(Proto),
+    Msg = {'M', {'M.G', {'M.G.G', 1}, 5}, 7},
+    B = <<11, 11,16,1,12, 24,5, 12, 32,7>>,
+    B = M:encode_msg(Msg),
+    B = gpb:encode_msg(Msg, Defs),
+    Msg = M:decode_msg(B, 'M'),
+    Msg = gpb:decode_msg(B, 'M', Defs),
+    %% Skipping over an unknown group must also find the right group end
+    {'Small', 7} = M:decode_msg(B, 'Small'),
+    %% The end tag must be for the group being read
+    ?assertError({gpb_error, _}, M:decode_msg(<<11, 24,5, 20>>, 'M')),
+    ?assertError({gpb_error, _}, gpb:decode_msg(<<11, 24,5, 20>>, 'M', Defs)),
+    unload_code(M).
+
+group_in_oneof_test() ->
+    Proto = "syntax = 'proto2';
+             message M {
+               oneof x {
+                 group G = 1 { optional int32 a = 2; optional int32 b = 3; }
+                 int32 c = 4;
+               }
+             }",
+    [begin
+         M = compile_iolist(Proto, [{verify,always} | Opts]),
+         B = <<11,16,1,12>>,
+         M1 = M:decode_msg(B, 'M'),
+         B = M:encode_msg(M1, 'M'),
+         ok = M:verify_msg(M1, 'M'),
+         %% When occurring more than once, they are to be merged
+         M2 = M:decode_msg(<<11,24,2,12>>, 'M'),
+         M12 = M:decode_msg(<<11,16,1,12, 11,24,2,12>>, 'M'),
+         M12 = M:merge_msgs(M1, M2, 'M'),
+         <<11,16,1,24,2,12>> = M:encode_msg(M12, 'M'),
+         unload_code(M)
+     end
+     || Opts <- [[],
+                 [maps],
+                 [maps, {maps_unset_optional, present_undefined}],
+                 [maps, {maps_oneof, flat}]]],
+    Defs = parse_to_proto_defs(Proto),
+    Msg1 = {'M', {'G', {'M.x.G', 1, undefined}}},
+    Msg2 = {'M', {'G', {'M.x.G', undefined, 2}}},
+    Msg12 = {'M', {'G', {'M.x.G', 1, 2}}},
+    Msg12 = gpb:decode_msg(<<11,16,1,12, 11,24,2,12>>, 'M', Defs),
+    Msg12 = gpb:merge_msgs(Msg1, Msg2, Defs).
+
 %% --- default values --------------
 
 default_value_handling_test() ->

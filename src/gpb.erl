@@ -560,7 +560,7 @@ decode_group(#?gpb_field{type={group,Name}, fnum=FieldNum}, Bin, MsgDefs) ->
     {decode_field(GroupBin, MsgDef, MsgDefs, Msg), Rest}.
 
 read_group(Bin, FieldNum) ->
-    {NumBytes, EndTagLen} = read_gr_b(Bin, 0, 0, 0, 0, FieldNum),
+    {NumBytes, EndTagLen} = read_gr_b(Bin, 0, 0, 0, 0, 0, FieldNum),
     <<GroupBin:NumBytes/binary, _:EndTagLen/binary, Rest/binary>> = Bin,
     {GroupBin, Rest}.
 
@@ -568,52 +568,49 @@ read_group(Bin, FieldNum) ->
 %% Each field is <(FieldNum bsl 3) bor FieldType> ++ <FieldValue>
 %% Record the length because varints may be non-optimally encoded.
 %%
-%% Groups can be nested, but assume the same FieldNum cannot be nested
-%% because group field numbers are shared with the rest of the fields numbers.
-%% Thus we can search just for an group-end with the same field number.
-%%
-%% (The only time the same group field number could occur would
-%% be in a nested sub message, but then it would be inside a
-%% length-delimited entry, which we skip-read by length.)
-read_gr_b(<<1:1, X:7, Tl/binary>>, N, Acc, NumBytes, TagLen, FieldNum)
+%% Groups can be nested, and a nested group can have the same field number as
+%% an enclosing group, since the fields of a group have their own numbering.
+%% Thus, keep track of the nesting depth to find the matching group-end.
+read_gr_b(<<1:1, X:7, Tl/binary>>, N, Acc, NumBytes, TagLen, Depth, FieldNum)
   when N < (32-7) ->
-    read_gr_b(Tl, N+7, X bsl N + Acc, NumBytes, TagLen+1, FieldNum);
-read_gr_b(<<0:1, X:7, Tl/binary>>, N, Acc, NumBytes, TagLen, FieldNum) ->
+    read_gr_b(Tl, N+7, X bsl N + Acc, NumBytes, TagLen+1, Depth, FieldNum);
+read_gr_b(<<0:1, X:7, Tl/binary>>, N, Acc, NumBytes, TagLen, Depth,
+          FieldNum) ->
     Key = X bsl N + Acc,
     TagLen1 = TagLen + 1,
     case {Key bsr 3, decode_wiretype(Key band 7)} of
-        {FieldNum, group_end} ->
+        {FieldNum, group_end} when Depth == 0 ->
             {NumBytes, TagLen1};
         {_, varint} ->
-            read_gr_vi(Tl, 0, NumBytes + TagLen1, FieldNum);
+            read_gr_vi(Tl, 0, NumBytes + TagLen1, Depth, FieldNum);
         {_, bits64} ->
             <<_:64, Tl2/binary>> = Tl,
-            read_gr_b(Tl2, 0, 0, NumBytes + TagLen1 + 8, 0, FieldNum);
+            read_gr_b(Tl2, 0, 0, NumBytes + TagLen1 + 8, 0, Depth, FieldNum);
         {_, length_delimited} ->
-            read_gr_ld(Tl, 0, 0, NumBytes + TagLen1, FieldNum);
+            read_gr_ld(Tl, 0, 0, NumBytes + TagLen1, Depth, FieldNum);
         {_, group_start} ->
-            read_gr_b(Tl, 0, 0, NumBytes + TagLen1, 0, FieldNum);
-        {_, group_end} ->
-            read_gr_b(Tl, 0, 0, NumBytes + TagLen1, 0, FieldNum);
+            read_gr_b(Tl, 0, 0, NumBytes + TagLen1, 0, Depth + 1, FieldNum);
+        {_, group_end} when Depth > 0 ->
+            read_gr_b(Tl, 0, 0, NumBytes + TagLen1, 0, Depth - 1, FieldNum);
         {_, bits32} ->
             <<_:32, Tl2/binary>> = Tl,
-            read_gr_b(Tl2, 0, 0, NumBytes + TagLen1 + 4, 0, FieldNum)
+            read_gr_b(Tl2, 0, 0, NumBytes + TagLen1 + 4, 0, Depth, FieldNum)
     end.
 
-read_gr_vi(<<1:1, _:7, Tl/binary>>, N, NumBytes, FieldNum)
+read_gr_vi(<<1:1, _:7, Tl/binary>>, N, NumBytes, Depth, FieldNum)
   when N < (64-7) ->
-    read_gr_vi(Tl, N+7, NumBytes+1, FieldNum);
-read_gr_vi(<<0:1, _:7, Tl/binary>>, _, NumBytes, FieldNum) ->
-    read_gr_b(Tl, 0, 0, NumBytes+1, 0, FieldNum).
+    read_gr_vi(Tl, N+7, NumBytes+1, Depth, FieldNum);
+read_gr_vi(<<0:1, _:7, Tl/binary>>, _, NumBytes, Depth, FieldNum) ->
+    read_gr_b(Tl, 0, 0, NumBytes+1, 0, Depth, FieldNum).
 
-read_gr_ld(<<1:1, X:7, Tl/binary>>, N, Acc, NumBytes, FieldNum)
+read_gr_ld(<<1:1, X:7, Tl/binary>>, N, Acc, NumBytes, Depth, FieldNum)
   when N < (64-7) ->
-    read_gr_ld(Tl, N+7, X bsl N + Acc, NumBytes+1, FieldNum);
-read_gr_ld(<<0:1, X:7, Tl/binary>>, N, Acc, NumBytes, FieldNum) ->
+    read_gr_ld(Tl, N+7, X bsl N + Acc, NumBytes+1, Depth, FieldNum);
+read_gr_ld(<<0:1, X:7, Tl/binary>>, N, Acc, NumBytes, Depth, FieldNum) ->
     Len = X bsl N + Acc,
     NumBytes1 = NumBytes + 1,
     <<_:Len/binary, Tl2/binary>> = Tl,
-    read_gr_b(Tl2, 0, 0, NumBytes1 + Len, 0, FieldNum).
+    read_gr_b(Tl2, 0, 0, NumBytes1 + Len, 0, Depth, FieldNum).
 
 
 add_field(Value, FieldDef, false=_IsOneof, MsgDefs, Record) ->
@@ -652,6 +649,14 @@ add_field(Value, FieldDef, true=_IsOneof, MsgDefs, Record) ->
                 {Name, PrevMsg} ->
                     MergedMsg = {Name, merge_msgs(PrevMsg, Value, MsgDefs)},
                     setelement(RNum, Record, MergedMsg);
+                _ ->
+                    setelement(RNum, Record, {Name, Value})
+            end;
+        #?gpb_field{type={group,_GroupName}} ->
+            case element(RNum, Record) of
+                {Name, PrevGroup} ->
+                    MergedGroup = merge_groups(PrevGroup, Value, MsgDefs),
+                    setelement(RNum, Record, {Name, MergedGroup});
                 _ ->
                     setelement(RNum, Record, {Name, Value})
             end;
@@ -820,6 +825,10 @@ merge_m_g_aux(PrevMsg, NewMsg, Key, IsProto3Msg, MsgDefs) ->
                               NewSub = merge_msgs2(PrevValue, NewValue,
                                                    MsgDefs),
                               setelement(RNum, AccRecord, {OFName,NewSub});
+                          #?gpb_field{type={group,_}} ->
+                              NewGroup = merge_groups(PrevValue, NewValue,
+                                                      MsgDefs),
+                              setelement(RNum, AccRecord, {OFName,NewGroup});
                           #?gpb_field{} ->
                               setelement(RNum, AccRecord, NewElem)
                       end;
