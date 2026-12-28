@@ -634,6 +634,8 @@ field_oneof_present_undefined_verifier(MsgName, FName, OFields, Undef,
                    case Type of
                        {msg,FMsgName} ->
                            gpb_lib:mk_fn(v_submsg_, FMsgName);
+                       {group,GName} ->
+                           gpb_lib:mk_fn(v_msg_, GName);
                        {enum,EnumName} ->
                            gpb_lib:mk_fn(v_enum_, EnumName);
                        Type ->
@@ -692,6 +694,7 @@ field_oneof_omitted_tuples_verifier(MsgName, FName, OFields,
                FVerifierFn =
                    case Type of
                        {msg,FMsgName} -> gpb_lib:mk_fn(v_submsg_, FMsgName);
+                       {group,GName} -> gpb_lib:mk_fn(v_msg_, GName);
                        {enum,EnumName} -> gpb_lib:mk_fn(v_enum_, EnumName);
                        Type -> gpb_lib:mk_fn(v_type_, Type)
                    end,
@@ -761,6 +764,7 @@ field_oneof_omitted_flat_verifier(MsgName, FName, OFields,
                FVerifierFn =
                    case Type of
                        {msg,FMsgName} -> gpb_lib:mk_fn(v_submsg_, FMsgName);
+                       {group,GName} -> gpb_lib:mk_fn(v_msg_, GName);
                        {enum,EnumName} -> gpb_lib:mk_fn(v_enum_, EnumName);
                        Type -> gpb_lib:mk_fn(v_type_, Type)
                    end,

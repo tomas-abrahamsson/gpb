@@ -60,7 +60,8 @@
                 [{Sym::atom(), Value::integer(), [Opt::ee_option()]}]} |
                {{service, Name::atom()}, [#?gpb_rpc{}]} |
                {package, Name::atom()} |
-               {syntax, string()} | % "proto2" | "proto3"
+               {syntax, string()} | % "proto2" | "proto3" | "editions"
+               {edition, string()} | % "2023" | "2024" for syntax "editions"
                {option, Name::atom(), Val::term()} |
                {{extensions, MsgName::atom()}, [field_number_extension()]} |
                {{extend, MsgName::atom()}, MoreFields::[field()]} |
@@ -69,6 +70,7 @@
                {{reserved_numbers, MsgName::atom()}, [reserved_num()]} |
                {{reserved_names, MsgName::atom()}, [FieldName::atom()]} |
                {import, ProtoFile::string()} |
+               {import_option, ProtoFile::string()} |
                {{msg_options, MsgName::atom()}, [msg_option()]} |
                {{enum_options, MsgName::atom()}, [enum_option()]} |
                {{service_options, MsgName::atom()}, [service_option()]} |
@@ -233,11 +235,12 @@ post_process_all_files(Defs, Opts) ->
             case verify_defs(Defs2, Opts) of
                 ok ->
                     Defs3 = normalize_msg_field_options(
-                              handle_proto_syntax_version_all_files(
-                                enumerate_msg_fields(
-                                  shorten_file_paths(
-                                    reformat_names(
-                                      extend_msgs(Defs2)))))),
+                              gpb_editions:apply_features_all_files(
+                                handle_proto_syntax_version_all_files(
+                                  enumerate_msg_fields(
+                                    shorten_file_paths(
+                                      reformat_names(
+                                        extend_msgs(Defs2))))))),
                     Defs4 = versionize_defs(Defs3),
                     {ok, Defs4};
                 {error, Reasons} ->
@@ -684,7 +687,8 @@ handle_proto_syntax_version_one_file(Defs) ->
     case proplists:get_value(syntax, Defs) of
         undefined -> handle_proto2_1(Defs);
         "proto2"  -> handle_proto2_1(Defs);
-        "proto3"  -> handle_proto3_1(Defs)
+        "proto3"  -> handle_proto3_1(Defs);
+        "editions" -> Defs % handled per field, see tmp_fields_to_fields
     end.
 
 handle_proto2_1(Defs) ->
@@ -1135,6 +1139,19 @@ fmt_err({p3_unallowed_occurrence, MsgName, Field, Occurrence}) ->
 fmt_err({missing_occurrence, MsgName, Field}) ->
     ?f("in msg ~s, field ~s: missing 'optional' or 'required' or 'repeated'",
        [name_to_dstr(MsgName), Field]);
+fmt_err({editions_unallowed_occurrence, MsgName, Field, Occurrence}) ->
+    ?f("in msg ~s, field ~s: it is not allowed to specify ~s with editions, "
+       "use features.field_presence instead",
+       [name_to_dstr(MsgName), Field, Occurrence]);
+fmt_err({group_not_allowed_in_editions, GroupName}) ->
+    ?f("group ~s: groups are not allowed with editions, "
+       "use features.message_encoding = DELIMITED for a message field instead",
+       [name_to_dstr(GroupName)]);
+fmt_err({invalid_feature_value, file, Feature, Value}) ->
+    ?f("invalid value for features.~s: ~p", [Feature, Value]);
+fmt_err({invalid_feature_value, {MsgName, Field}, Feature, Value}) ->
+    ?f("in msg ~s, field ~s: invalid value for features.~s: ~p",
+       [name_to_dstr(MsgName), Field, Feature, Value]);
 fmt_err({convert_from_unsupported_proto_defs_version, Found, Supported}) ->
     ?f("supplied proto_defs_version ~w is unsupported (supported: ~w)",
        [Found, Supported]);
@@ -1143,6 +1160,10 @@ fmt_err({convert_to_unsupported_proto_defs_version, TargetVsn, Supported}) ->
        [TargetVsn, Supported]);
 fmt_err({defs_unrepresentable_in_fmt_1,p3_optional,MsgName,FName}) ->
     ?f("definitions unrepresentable in format 1 due to proto3 optional ~s.~s",
+       [MsgName, FName]);
+fmt_err({defs_unrepresentable_in_fmt_1,implicit_presence,MsgName,FName}) ->
+    ?f("definitions unrepresentable in format 1 due to implicit field presence "
+       "for ~s.~s, use a later proto_defs_version",
        [MsgName, FName]).
 
 list_to_text([Item1, Item2]) ->
@@ -1445,11 +1466,15 @@ is_unresolved_ref_reason({extend_ref_to_undefined_msg, _}) -> true;
 is_unresolved_ref_reason(_) -> false.
 
 tmp_fields_to_fields(Defs) -> % Defs are expected to be flattened
-    Syntax = proplists:get_value(syntax, Defs, "proto2"),
-    OccHandler = mk_occurrence_handler(Syntax),
-    {Defs1, Errors} = to_fields_d2(Defs, OccHandler, _Errors=[]),
-    if Errors == [] -> {ok, Defs1};
-       Errors /= [] -> {error, lists:reverse(Errors)}
+    case proplists:get_value(syntax, Defs, "proto2") of
+        "editions" ->
+            gpb_editions:resolve_features_one_file(Defs);
+        Syntax ->
+            OccHandler = mk_occurrence_handler(Syntax),
+            {Defs1, Errors} = to_fields_d2(Defs, OccHandler, _Errors=[]),
+            if Errors == [] -> {ok, Defs1};
+               Errors /= [] -> {error, lists:reverse(Errors)}
+            end
     end.
 
 mk_occurrence_handler("proto2") ->
@@ -1759,14 +1784,21 @@ cvt_defs_2_to_1(Defs) ->
                                || F <- Fields],
                           {{msg,MsgName}, Fields1};
                       false ->
+                          %% Format 1 has no way to express proto3 style
+                          %% fields in other than proto3 messages, but this
+                          %% can occur with editions.
+                          [throw({implicit_presence,MsgName,FName})
+                           || #?gpb_field{name=FName,
+                                          occurrence=defaulty} <- Fields],
                           Item
                   end;
               _ ->
                   Item
           end
           || Item <- Defs]}
-    catch {p3_optional, MsgName, FName} ->
-            {error, {defs_unrepresentable_in_fmt_1,p3_optional,MsgName,FName}}
+    catch {Why, MsgName, FName} when Why == p3_optional;
+                                     Why == implicit_presence ->
+            {error, {defs_unrepresentable_in_fmt_1,Why,MsgName,FName}}
     end.
 
 map_append(Key, NewElem, M) ->

@@ -253,7 +253,8 @@ defaultify_p3wellknowns(InitExprs, MsgDef, FieldInfos, TrUserDataVar) ->
     kunzip(
       lists:map(
         fun({{FName, InitExpr, AugOcc},
-             #?gpb_field{type={msg,MsgName}, occurrence=FOccurrence}}) ->
+             #?gpb_field{type={MsgOrGroup,MsgName}, occurrence=FOccurrence}})
+              when MsgOrGroup == msg; MsgOrGroup == group ->
                 case lists:member(MsgName, p3wellknown_wrappers()) of
                     true when FOccurrence =/= repeated ->
                         FnNameDefault = gpb_lib:mk_fn(fj_default_, MsgName),
@@ -1902,7 +1903,8 @@ format_json_p3wellknown_mk_msg(_Defs, _AnRes, Opts) ->
      ""].
 
 uses_msg(MsgName, #anres{used_types=UsedTypes}) ->
-    sets:is_element({msg,MsgName}, UsedTypes).
+    sets:is_element({msg,MsgName}, UsedTypes)
+        orelse sets:is_element({group,MsgName}, UsedTypes).
 
 occurrence_or_mapfield(repeated, {map, _, _}) -> mapfield;
 occurrence_or_mapfield(Occurrence, _)         -> Occurrence.

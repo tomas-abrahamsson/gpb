@@ -1500,7 +1500,8 @@ format_json_type_helpers(#anres{used_types=UsedTypes,
         end) || NeedBytesType]].
 
 uses_msg(MsgName, #anres{used_types=UsedTypes}) ->
-    sets:is_element({msg,MsgName}, UsedTypes).
+    sets:is_element({msg,MsgName}, UsedTypes)
+        orelse sets:is_element({group,MsgName}, UsedTypes).
 
 %% -- misc --
 

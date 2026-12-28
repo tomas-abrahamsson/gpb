@@ -191,7 +191,7 @@ find_msgsize(MsgName, Defs, T) ->
     end.
 
 find_groupsize(GroupName, Defs, T) ->
-    {{group,GroupName}, Fields} = lists:keyfind({group,GroupName}, 1, Defs),
+    {_, Fields} = gpb_lib:find_group_or_msg_def(GroupName, Defs),
     find_msgsize_2(Fields, 0, Defs, T).
 
 find_msgsize_2([#gpb_oneof{} | _], _AccSize, _Defs, _T) ->
@@ -407,7 +407,8 @@ ensure_list(_Op, Elem)              -> [Elem].
 %% `decode_init_default' translator that does what the `decode'
 %% translator does.
 %%
-%% This applies to proto3 scalar fields and enums, bytes and strings.
+%% This applies to proto3 scalar fields and enums, bytes and strings,
+%% and also to such fields with implicit presence when using editions.
 %% This does not apply to:
 %% * repeated (has a decode_init_default translator)
 %% * oneof fields and sub message fields (which don't have any default value)
@@ -427,8 +428,8 @@ decode_init_default_for_decode_for_p3_non_compounds2(Transls, Defs) ->
                  end,
     maps:map(
       fun([MsgName,FName], FTransls) ->
-              case sets:is_element(MsgName, P3MsgNames)
-                  andalso is_scalar_msg_field(MsgName, FName, Defs) of
+              IsP3Msg = sets:is_element(MsgName, P3MsgNames),
+              case is_scalar_msg_field(MsgName, FName, IsP3Msg, Defs) of
                   true ->
                       case lists:keyfind(decode, 1, FTransls) of
                           {decode, DTransl} ->
@@ -445,20 +446,24 @@ decode_init_default_for_decode_for_p3_non_compounds2(Transls, Defs) ->
       end,
       Transls).
 
-is_scalar_msg_field(MsgName, FName, Defs) ->
-    {{msg,MsgName}, Fields} = lists:keyfind({msg,MsgName}, 1, Defs),
-    is_scalar_field(FName, Fields).
+is_scalar_msg_field(MsgName, FName, IsP3Msg, Defs) ->
+    case lists:keyfind({msg,MsgName}, 1, Defs) of
+        {{msg,MsgName}, Fields} -> is_scalar_field(FName, IsP3Msg, Fields);
+        false                   -> false % a group or a map<_,_>
+    end.
 
-is_scalar_field(FName, [#?gpb_field{name=FName, type=Type,
-                                    occurrence=Occurrence} | _]) ->
-    if Occurrence == optional -> is_scalar_type(Type);
+is_scalar_field(FName, IsP3Msg, [#?gpb_field{name=FName, type=Type,
+                                             occurrence=Occurrence} | _]) ->
+    if Occurrence == optional -> IsP3Msg andalso is_scalar_type(Type);
        Occurrence == defaulty -> is_scalar_type(Type);
        Occurrence /= optional -> false
     end;
-is_scalar_field(FName, [#gpb_oneof{name=FName} | _]) ->
+is_scalar_field(FName, _IsP3Msg, [#gpb_oneof{name=FName} | _]) ->
     false;
-is_scalar_field(FName, [_Field | Rest]) ->
-    is_scalar_field(FName, Rest).
+is_scalar_field(FName, IsP3Msg, [_Field | Rest]) ->
+    is_scalar_field(FName, IsP3Msg, Rest);
+is_scalar_field(_FName, _IsP3Msg, []) ->
+    false.
 
 remove_merge_translations_for_repeated_elements(D) ->
     maps:map(fun(Key, Ops) ->
@@ -613,8 +618,8 @@ compute_type_translation_infos(Defs, TypeTranslations) ->
           MsgName, #?gpb_field{name=FName, type=FType, occurrence=Occ},
           Oneof,
           Acc) when not ?is_map_type(FType) ->
-              case lists:keyfind(FType, 1, TypeTranslations) of
-                  {FType, Translations} ->
+              case find_type_translation(FType, TypeTranslations, Defs) of
+                  {_, Translations} ->
                       Path =
                           case {Oneof, Occ} of
                               {false, repeated}  -> [MsgName,FName,[]];
@@ -650,6 +655,17 @@ compute_type_translation_infos(Defs, TypeTranslations) ->
       end,
       [],
       Defs).
+
+find_type_translation({group,Name}=Type, TypeTranslations, Defs) ->
+    %% With editions, this can be a delimited field for a message, to which
+    %% translations for the message apply.
+    IsMsg = lists:keymember({msg,Name}, 1, Defs),
+    TrType = if IsMsg -> {msg,Name};
+                true  -> Type
+             end,
+    lists:keyfind(TrType, 1, TypeTranslations);
+find_type_translation(Type, TypeTranslations, _Defs) ->
+    lists:keyfind(Type, 1, TypeTranslations).
 
 map_translations_to_internal(Translations) ->
     %% Under the hood, a map<_,_> is a repeated, and it is implemented
@@ -859,24 +875,15 @@ find_group_occurrences(Defs) ->
       Defs).
 
 has_p3_opt_strings(Defs) ->
-    P3Msgs = case lists:keyfind(proto3_msgs, 1, Defs) of
-                 {proto3_msgs, Names} -> Names;
-                 false                -> []
-             end,
     try gpb_lib:fold_msg_or_group_fields_o(
-          fun(_msg_or_group, MsgName, #?gpb_field{type=Type,occurrence=Occ},
+          fun(_msg_or_group, _MsgName, #?gpb_field{type=Type,occurrence=Occ},
               _IsOneOf, Acc) ->
                   %% Consider only top-level fields, not inside oneof,
                   %% since these are handled as if required eg during encoding.
                   %% However, for oneof fields, occurrence is always optional;
                   %% occurrence = defaulty can only occur for top-level fields.
-                  if Type == string, Occ == defaulty ->
-                          case lists:member(MsgName, P3Msgs) of
-                              true -> throw(true);
-                              false -> Acc
-                          end;
-                     true ->
-                          Acc
+                  if Type == string, Occ == defaulty -> throw(true);
+                     true -> Acc
                   end
           end,
           false,

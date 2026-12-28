@@ -22,6 +22,7 @@
 -include_lib("kernel/include/file.hrl").
 -include_lib("eunit/include/eunit.hrl").
 -include("gpb_descriptor.hrl").
+-include("../include/gpb.hrl").
 
 %% ------------------------------------------------------------------
 
@@ -417,6 +418,71 @@ format_error_test() ->
     ok.
 
 %% -- helpers --
+
+editions_test() ->
+    verify_defs_roundtrip_via_descr(
+      "edition = '2023';
+       option features.message_encoding = DELIMITED;
+       option features.field_presence = IMPLICIT;
+       message M {
+         int32 a = 1;
+         int32 b = 2 [features.field_presence = EXPLICIT];
+         int32 c = 3 [features.field_presence = LEGACY_REQUIRED];
+         S d = 4;
+         S e = 5 [features.message_encoding = LENGTH_PREFIXED];
+         repeated int32 f = 6;
+         repeated int32 g = 7 [features.repeated_field_encoding = EXPANDED];
+         repeated E h = 8;
+         map<int32,S> i = 9;
+         oneof o { S j = 10; int32 k = 11; }
+       }
+       message S {}
+       enum E { option features.enum_type = CLOSED; E0 = 0; }").
+
+editions_as_from_protoc_test() ->
+    %% map<_,_> fields as nested messages, and the edition as an integer, since
+    %% it might not be known in the descriptor.proto that gpb is built with.
+    Field = #'FieldDescriptorProto'{label='LABEL_OPTIONAL', type='TYPE_INT32'},
+    MsgField = Field#'FieldDescriptorProto'{type='TYPE_MESSAGE'},
+    Features = #'FeatureSet'{field_presence='IMPLICIT',
+                             message_encoding='DELIMITED'},
+    File = #'FileDescriptorProto'{
+              name = "x.proto",
+              syntax = "editions",
+              edition = 1001,
+              options = #'FileOptions'{features=Features},
+              message_type =
+                  [#'DescriptorProto'{
+                      name = "M",
+                      field = [Field#'FieldDescriptorProto'{
+                                 name="a", number=1},
+                               MsgField#'FieldDescriptorProto'{
+                                 name="b", number=2, type_name=".M"},
+                               MsgField#'FieldDescriptorProto'{
+                                 name="c", number=3, type_name=".M.CEntry",
+                                 label='LABEL_REPEATED'}],
+                      nested_type =
+                          [#'DescriptorProto'{
+                              name = "CEntry",
+                              field = [Field#'FieldDescriptorProto'{
+                                         name="key", number=1},
+                                       MsgField#'FieldDescriptorProto'{
+                                         name="value", number=2,
+                                         type_name=".M"}],
+                              options=#'MessageOptions'{map_entry=true}}]}]},
+    Opts = [{proto_defs_version, gpb_defs:latest_defs_version()}],
+    FdSet = #'FileDescriptorSet'{file=[File]},
+    Defs = ok_value(gpb_parse_descr:defs_from_descriptors(FdSet, Opts)),
+    {edition, "2024"} = lists:keyfind(edition, 1, Defs),
+    [{{msg,'M'}, [#?gpb_field{name=a, occurrence=defaulty},
+                  #?gpb_field{name=b, occurrence=optional, type={group,'M'}},
+                  #?gpb_field{name=c, occurrence=repeated,
+                              type={map,int32,{msg,'M'}}}]}] =
+        [Def || {{msg,_},_}=Def <- Defs],
+    BadFile = File#'FileDescriptorProto'{edition=4711},
+    ?assertError({unsupported_edition, 4711, "x.proto"},
+                 gpb_parse_descr:defs_from_descriptors(
+                   #'FileDescriptorSet'{file=[BadFile]}, Opts)).
 
 ok_value({ok, Value}) -> Value.
 

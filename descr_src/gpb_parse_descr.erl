@@ -218,8 +218,9 @@ file_from_descr(#'FileDescriptorProto'{name=FName,
                                        enum_type=EnumTypes,
                                        service=Services,
                                        extension=Exts,
-                                       %% %options=FileOpts,
-                                       syntax=SyntaxStr},
+                                       options=FileOpts,
+                                       syntax=SyntaxStr,
+                                       edition=EditionNumOrSym},
                 Opts) ->
     HasPkg = PkgStr /= undefined,
     Pkg = if not HasPkg -> undefined;
@@ -228,8 +229,16 @@ file_from_descr(#'FileDescriptorProto'{name=FName,
     Syntax = if SyntaxStr == "proto2" -> "proto2";
                 SyntaxStr == "proto3" -> "proto3";
                 SyntaxStr == undefined -> "proto2";
+                SyntaxStr == "editions" -> "editions";
                 true -> error({unexpected_syntax, SyntaxStr, FName})
              end,
+    EditionElems = if Syntax == "editions" ->
+                           Edition = edition_from_descr(EditionNumOrSym, FName),
+                           [{edition, Edition}
+                            | file_features_from_descr(FileOpts)];
+                      true ->
+                           []
+                   end,
     UsePackages = proplists:get_bool(use_packages, Opts),
     Scope = if UsePackages, HasPkg -> ['.' | Pkg];
                HasPkg              -> ['.'];
@@ -271,19 +280,44 @@ file_from_descr(#'FileDescriptorProto'{name=FName,
                     true ->
                          []
                  end,
-    lists:append(
+    Defs = lists:append(
       [[{file, {FName, FName}}],
        [{{pkg_containment, FName}, Pkg} || HasPkg andalso UsePackages],
        [{package, Pkg} || HasPkg],
        [MsgContainments, EnumContainments],
        ServiceContainments, RpcContainments,
        [{syntax, Syntax}],
+       EditionElems,
        [{import, Dep} || Dep <- Deps],
        Proto3Msgs,
        MsgElems,
        ExtElems,
        EnumElems,
-       ServiceElems]).
+       ServiceElems]),
+    case gpb_editions:resolve_features_one_file(Defs) of
+        {ok, Defs1}      -> Defs1;
+        {error, Reasons} -> error({invalid_features, Reasons, FName})
+    end.
+
+edition_from_descr(EditionNumOrSym, FName) ->
+    case gpb_editions:edition_from_descr(EditionNumOrSym) of
+        {ok, Edition} -> Edition;
+        error         -> error({unsupported_edition, EditionNumOrSym, FName})
+    end.
+
+%% Of the file options, only the features are needed
+file_features_from_descr(undefined) ->
+    [];
+file_features_from_descr(#'FileOptions'{features=Features}) ->
+    [{option, Name, Value} || {Name, Value} <- features_from_descr(Features)].
+
+%% Turn features into options on the same format as from parsing a .proto file
+features_from_descr(undefined) ->
+    [];
+features_from_descr(#'FeatureSet'{}=Features) ->
+    [{[features, Name], Value}
+     || {Name, Value} <- get_options(record_info(fields, 'FeatureSet'),
+                                     Features, #'FeatureSet'{})].
 
 msg_from_descr(#'DescriptorProto'{name=MsgNameStr,
                                   nested_type=NestedMsgs,
@@ -496,7 +530,9 @@ field_from_descr(#'FieldDescriptorProto'{name=FName,
                                      undefined -> defaulty
                                  end;
                              "proto2" ->
-                                 optional
+                                 optional;
+                             "editions" ->
+                                 undefined % resolved later
                          end;
                      'LABEL_REQUIRED' ->
                          required;
@@ -645,6 +681,8 @@ get_options(FNames, XOptions, XDefault) ->
         fun({FName, Value, Default}, Acc) ->
                 if FName == uninterpreted_option -> Acc;
                    Value == undefined -> Acc;
+                   FName == features ->
+                        lists:reverse(features_from_descr(Value), Acc);
                    Value == Default   -> Acc;
                    Value /= Default   -> [{FName, Value} | Acc]
                 end

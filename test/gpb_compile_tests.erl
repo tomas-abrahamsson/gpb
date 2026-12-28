@@ -62,6 +62,7 @@
 %% Translators for without user-data
 -export([any_e_atom/1, any_d_atom/1, any_m_atom/2, any_v_atom/2]).
 -export([any_v_atom/1]).
+-export([any_v_list/1]).
 %% Translators for user-data
 -export([any_e_atom/2, any_d_atom/2, any_m_atom/3, any_v_atom/3]).
 %% Translators for user-data and op
@@ -587,6 +588,211 @@ empty_group_test() ->
     EEnd = <<92>>,   % (11 bsl 3) bor 4
     EGroup = <<EStart/binary, EEnd/binary>>,
     EGroup = M:encode_msg({'Quz',{'Quz.E'}}),
+    unload_code(M).
+
+nested_groups_with_same_field_number_test() ->
+    Proto = "syntax = 'proto2';
+             message M {
+               optional group G = 1 {
+                 optional group G = 1 { optional int32 a = 2; }
+                 optional int32 b = 3;
+               }
+               optional int32 c = 4;
+             }
+             message Small { optional int32 c = 4; }",
+    M = compile_iolist(Proto),
+    Defs = parse_to_proto_defs(Proto),
+    Msg = {'M', {'M.G', {'M.G.G', 1}, 5}, 7},
+    B = <<11, 11,16,1,12, 24,5, 12, 32,7>>,
+    B = M:encode_msg(Msg),
+    B = gpb:encode_msg(Msg, Defs),
+    Msg = M:decode_msg(B, 'M'),
+    Msg = gpb:decode_msg(B, 'M', Defs),
+    %% Skipping over an unknown group must also find the right group end
+    {'Small', 7} = M:decode_msg(B, 'Small'),
+    %% The end tag must be for the group being read
+    ?assertError({gpb_error, _}, M:decode_msg(<<11, 24,5, 20>>, 'M')),
+    ?assertError({gpb_error, _}, gpb:decode_msg(<<11, 24,5, 20>>, 'M', Defs)),
+    unload_code(M).
+
+group_in_oneof_test() ->
+    Proto = "syntax = 'proto2';
+             message M {
+               oneof x {
+                 group G = 1 { optional int32 a = 2; optional int32 b = 3; }
+                 int32 c = 4;
+               }
+             }",
+    [begin
+         M = compile_iolist(Proto, [{verify,always} | Opts]),
+         B = <<11,16,1,12>>,
+         M1 = M:decode_msg(B, 'M'),
+         B = M:encode_msg(M1, 'M'),
+         ok = M:verify_msg(M1, 'M'),
+         %% When occurring more than once, they are to be merged
+         M2 = M:decode_msg(<<11,24,2,12>>, 'M'),
+         M12 = M:decode_msg(<<11,16,1,12, 11,24,2,12>>, 'M'),
+         M12 = M:merge_msgs(M1, M2, 'M'),
+         <<11,16,1,24,2,12>> = M:encode_msg(M12, 'M'),
+         unload_code(M)
+     end
+     || Opts <- [[],
+                 [maps],
+                 [maps, {maps_unset_optional, present_undefined}],
+                 [maps, {maps_oneof, flat}]]],
+    Defs = parse_to_proto_defs(Proto),
+    Msg1 = {'M', {'G', {'M.x.G', 1, undefined}}},
+    Msg2 = {'M', {'G', {'M.x.G', undefined, 2}}},
+    Msg12 = {'M', {'G', {'M.x.G', 1, 2}}},
+    Msg12 = gpb:decode_msg(<<11,16,1,12, 11,24,2,12>>, 'M', Defs),
+    Msg12 = gpb:merge_msgs(Msg1, Msg2, Defs).
+
+%% --- editions --------------------
+
+editions_encode_decode_test() ->
+    Proto = "edition = '2023';
+             option features.message_encoding = DELIMITED;
+             option features.repeated_field_encoding = EXPANDED;
+             message Inner { int32 a = 1; }
+             enum E { option features.enum_type = CLOSED; E0 = 0; E1 = 1; }
+             message M {
+               int32 x = 1;
+               int32 y = 2 [features.field_presence = IMPLICIT];
+               int32 z = 3 [features.field_presence = LEGACY_REQUIRED];
+               Inner i = 4;
+               Inner lp = 5 [features.message_encoding = LENGTH_PREFIXED];
+               map<int32,Inner> m = 6;
+               repeated int32 r = 7;
+               repeated int32 rp = 8 [features.repeated_field_encoding=PACKED];
+               repeated Inner ri = 9;
+               oneof o { Inner oi = 10; int32 on = 11; }
+               repeated E re = 12;
+             }",
+    %% The expected values are from protoc --encode
+    Expected1 = <<8,1, 24,3, 35,8,7,36, 42,2,8,8, 50,6,8,1,18,2,8,9,
+                  56,1, 56,2, 66,2,1,2, 75,8,1,76, 83,8,5,84, 96,1, 96,0>>,
+    Msg1 = {'M', 1, 0, 3, {'Inner',7}, {'Inner',8}, [{1,{'Inner',9}}],
+            [1,2], [1,2], [{'Inner',1}], {oi,{'Inner',5}}, ['E1','E0']},
+    %% x has presence, y has not
+    Expected2 = <<8,0, 24,0>>,
+    Msg2 = {'M', 0, 0, 0, undefined, undefined, [], [], [], [], undefined, []},
+    M = compile_iolist(Proto, [{verify,always}, type_specs]),
+    Defs = parse_to_proto_defs(Proto),
+    [begin
+         Expected = M:encode_msg(Msg),
+         Expected = gpb:encode_msg(Msg, Defs),
+         Msg = M:decode_msg(Expected, 'M'),
+         Msg = gpb:decode_msg(Expected, 'M', Defs),
+         ok = gpb:verify_msg(Msg, Defs),
+         Map = gpb:msg_to_map(Msg, Defs, []),
+         Msg = gpb:msg_from_map(Map, 'M', Defs, [])
+     end
+     || {Msg, Expected} <- [{Msg1, Expected1}, {Msg2, Expected2}]],
+    %% A message can still be used on its own, even if delimited in a field
+    <<8,7>> = M:encode_msg({'Inner',7}),
+    ['Inner','M'] = lists:sort(M:get_msg_names()),
+    [] = M:get_group_names(),
+    %% Merging:
+    MsgU = setelement(2, Msg2, undefined),
+    Msg2 = M:merge_msgs(MsgU, Msg2),
+    MsgY = setelement(3, Msg2, 4711),
+    MsgY = M:merge_msgs(MsgY, Msg2), % implicit: 0 does not overwrite
+    MsgY = gpb:merge_msgs(MsgY, Msg2, Defs),
+    ?assertError({gpb_type_error, {_, [_, {path, "M.i.a"}]}},
+                 M:encode_msg(setelement(5, Msg1, {'Inner',x}))),
+    unload_code(M).
+
+editions_delimited_recursive_and_empty_msgs_test() ->
+    Proto = "edition = '2023';
+             option features = {field_presence: IMPLICIT,
+                                message_encoding: DELIMITED};
+             message Tree { Tree child = 1; string s = 2;
+                            repeated Tree kids = 3; Empty e = 4;
+                            oneof o { Tree ot = 6; Empty oe = 7; } }
+             message Empty {}",
+    Defs = parse_to_proto_defs(Proto),
+    B = <<11, 11, 18,1,$x, 35,36, 12, 18,1,$y, 12, 27,27,28,28, 27,28,
+          51, 59,60, 52>>,
+    [begin
+         M = compile_iolist(Proto, [{verify,always} | Opts]),
+         Msg = M:decode_msg(B, 'Tree'),
+         B = M:encode_msg(Msg, 'Tree'),
+         [begin
+              Msg = gpb:decode_msg(B, 'Tree', Defs),
+              B = gpb:encode_msg(Msg, Defs)
+          end
+          || Opts == []],
+         <<>> = M:encode_msg(M:decode_msg(<<>>, 'Empty'), 'Empty'),
+         unload_code(M)
+     end
+     || Opts <- [[],
+                 [maps],
+                 [maps, {maps_unset_optional, present_undefined}],
+                 [maps, {maps_oneof, flat}],
+                 [{field_pass_method, pass_as_record}],
+                 [preserve_unknown_fields]]].
+
+editions_type_translation_test() ->
+    %% Translations for a message apply also for delimited fields, and
+    %% with implicit presence, translations are called also for type defaults
+    M = compile_iolist(
+          "edition = '2023';
+           message S { int32 v = 1; }
+           message M {
+             S a = 1;
+             S b = 2 [features.message_encoding = DELIMITED];
+             int32 c = 3 [features.field_presence = IMPLICIT];
+             int32 d = 4;
+           }",
+          [{verify,always},
+           {translate_type,
+            {{msg,'S'},
+             [{encode, {erlang, list_to_tuple, ['$1']}},
+              {decode, {erlang, tuple_to_list, ['$1']}},
+              {merge, {erlang, '++', ['$1', '$2']}},
+              {verify, {?MODULE, any_v_list, ['$1']}}]}}
+           | [{translate_field,
+               {['M',F],
+                [{encode, {erlang, list_to_integer, ['$1']}},
+                 {decode, {erlang, integer_to_list, ['$1']}},
+                 {verify, {?MODULE, any_v_list, ['$1']}}]}}
+              || F <- [c, d]]]),
+    B = <<10,2,8,1, 19,8,2,20, 32,5>>,
+    Msg = {'M', ['S',1], ['S',2], "0", "5"},
+    Msg = M:decode_msg(B, 'M'),
+    B = M:encode_msg(Msg),
+    unload_code(M).
+
+any_v_list(L) when is_list(L) -> ok.
+
+editions_json_test() ->
+    M = compile_iolist(
+          "edition = '2023';
+           import 'google/protobuf/wrappers.proto';
+           import 'google/protobuf/timestamp.proto';
+           option features.message_encoding = DELIMITED;
+           message S { int32 v = 1 [features.field_presence = IMPLICIT]; }
+           message M { S s = 1; int32 i = 2;
+                       google.protobuf.Int32Value w = 3;
+                       google.protobuf.Timestamp t = 4; }",
+          [json, maps, use_packages]),
+    Msg = #{s => #{v => 0}, i => 0, w => #{value => 4},
+            t => #{seconds => 0, nanos => 0}},
+    J = M:to_json(Msg, 'M'),
+    #{<<"s">> := S, <<"i">> := 0, <<"w">> := 4,
+      <<"t">> := <<"1970-01-01T00:00:00Z">>} = J,
+    0 = map_size(S),
+    Msg = M:from_json(J, 'M'),
+    unload_code(M).
+
+editions_rename_test() ->
+    M = compile_iolist(
+          "edition = '2023';
+           message Sub { int32 v = 1; }
+           message Msg { Sub s = 1 [features.message_encoding = DELIMITED]; }",
+          [{rename, {msg_name, {prefix, "p_"}}}]),
+    <<11,8,3,12>> = M:encode_msg({'p_Msg', {'p_Sub',3}}),
+    {'p_Msg', {'p_Sub',3}} = M:decode_msg(<<11,8,3,12>>, 'p_Msg'),
     unload_code(M).
 
 %% --- default values --------------
@@ -3683,6 +3889,7 @@ nif_code_test_() ->
        ?nif_if_supported(nif_enum_from_integers),
        ?nif_if_supported(nif_aliased_enums),
        ?nif_if_supported(nif_with_groups),
+       ?nif_if_supported(nif_editions),
        ?nif_if_supported(nif_with_strbin),
        ?nif_if_supported(nif_with_booleans),
        ?nif_if_supported(nif_with_list_indata_for_bytes),
@@ -3802,7 +4009,8 @@ protoc_feature_version_appearance(mapfields)    -> [3,0];
 protoc_feature_version_appearance(proto3)       -> [3,0];
 protoc_feature_version_appearance(json)         -> [3,0];
 protoc_feature_version_appearance(json_preserve_proto_field_names) -> [3,3];
-protoc_feature_version_appearance(p3_optional)  -> [3,12].
+protoc_feature_version_appearance(p3_optional)  -> [3,12];
+protoc_feature_version_appearance(editions)     -> [27,0].
 
 check_extras([Check | Rest], NeededFeatures) ->
     case Check(NeededFeatures) of
@@ -4328,6 +4536,48 @@ nif_with_groups() ->
                                    {'m1.O',311}},
                         MEncoded  = M:encode_msg(OrigMsg),
                         GEncoded  = gpb:encode_msg(OrigMsg, Defs),
+                        MMDecoded = M:decode_msg(MEncoded, m1),
+                        GMDecoded = gpb:decode_msg(MEncoded, m1, Defs),
+                        MGDecoded = M:decode_msg(GEncoded, m1),
+                        ?assertEqual(OrigMsg, MMDecoded),
+                        ?assertEqual(OrigMsg, GMDecoded),
+                        ?assertEqual(OrigMsg, MGDecoded)
+                end)
+      end).
+
+nif_editions(features) -> [editions, oneof];
+nif_editions(title) -> "Nif with editions".
+nif_editions() ->
+    with_tmpdir(
+      fun(TmpDir) ->
+              M = gpb_nif_editions,
+              DefsTxt = lf_lines(
+                          ["edition = \"2023\";",
+                           "option features.message_encoding = DELIMITED;",
+                           "message S { int32 v = 1; }",
+                           "message m1 {",
+                           "  S d = 1;",
+                           "  S lp = 2 [features.message_encoding =",
+                           "                              LENGTH_PREFIXED];",
+                           "  repeated S r = 3;",
+                           "  oneof o { S od = 4; }",
+                           "  int32 i = 5 [features.field_presence = IMPLICIT];",
+                           "  int32 e = 6;",
+                           "  int32 rq = 7",
+                           "      [features.field_presence = LEGACY_REQUIRED];",
+                           "  repeated int32 p = 8;",
+                           "}"]),
+              Defs = parse_to_proto_defs(DefsTxt),
+              {ok, Code} = compile_nif_msg_defs(M, DefsTxt, TmpDir),
+              in_separate_vm(
+                TmpDir, M, Code,
+                fun() ->
+                        OrigMsg = {m1, {'S',1}, {'S',2}, [{'S',3},{'S',4}],
+                                   {od,{'S',5}}, 0, 0, 0, [1,2]},
+                        MEncoded  = M:encode_msg(OrigMsg),
+                        GEncoded  = gpb:encode_msg(OrigMsg, Defs),
+                        ?assertEqual(lists:sort(binary_to_list(MEncoded)),
+                                     lists:sort(binary_to_list(GEncoded))),
                         MMDecoded = M:decode_msg(MEncoded, m1),
                         GMDecoded = gpb:decode_msg(MEncoded, m1, Defs),
                         MGDecoded = M:decode_msg(GEncoded, m1),

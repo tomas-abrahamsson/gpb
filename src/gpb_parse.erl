@@ -75,6 +75,9 @@ format_error({syntax_error, {before, Tokens}, Why}) ->
 -define(syntax_error(Where, Why),
         throw({syntax_error, line(Where), Where, Why})).
 
+-define(is_visibility(Word), (Word =:= <<"export">> orelse
+                              Word =:= <<"local">>)).
+
 %% Principles that most of the recursive descent parser below follow:
 %%
 %% * To parse each an item, there is a corresponding function p_item.
@@ -90,6 +93,10 @@ p_top(Tokens, Acc, Errors) when Tokens /= [] ->
                 {Syntax, Rest} = p_syntax(Tokens),
                 Acc1 = [Syntax | Acc],
                 p_top(Rest, Acc1, Errors);
+            ?w("edition") ->
+                {Edition, Rest} = p_edition(Tokens),
+                Acc1 = [{edition, Edition}, {syntax, "editions"} | Acc],
+                p_top(Rest, Acc1, Errors);
             ?w("package") ->
                 {Package, Rest} = p_package(Tokens),
                 Acc1 = [Package | Acc],
@@ -98,6 +105,8 @@ p_top(Tokens, Acc, Errors) when Tokens /= [] ->
                 {Import, Rest} = p_import(Tokens),
                 Acc1 = [Import | Acc],
                 p_top(Rest, Acc1, Errors);
+            ?w(Visibility/binary) when ?is_visibility(Visibility) ->
+                p_top(p_visibility(Tokens), Acc, Errors);
             ?w("enum") ->
                 {Enum, Rest} = p_enum(Tokens),
                 Acc1 = [Enum | Acc],
@@ -209,6 +218,38 @@ p_syntax(Tokens) ->
     end.
 
 %% --------------------------------------------
+%% edition
+
+%% edition_def -> edition '=' str_lit ';'
+p_edition(Tokens) ->
+    case Tokens of
+        [?w("edition"), ?t('=') | Rest] ->
+            {Value, Rest2} = p_const(Rest),
+            Rest3 = skip_semicolon(Rest2),
+            case gpb_editions:is_supported(Value) of
+                true ->
+                    {Value, Rest3};
+                false ->
+                    ?syntax_error(Rest, ?f("Unsupported edition: ~p", [Value]))
+            end;
+        _ ->
+            ?syntax_error(Tokens)
+    end.
+
+%% --------------------------------------------
+%% visibility
+
+%% visibility -> export
+%% visibility -> local
+%%
+%% This can precede messages and enums in edition 2024 and later.
+%% It does not affect the generated code, so just skip over it.
+p_visibility([?w(_/binary), ?w("message") | _]=Tokens) -> tl(Tokens);
+p_visibility([?w(_/binary), ?w("enum") | _]=Tokens)    -> tl(Tokens);
+p_visibility(Tokens) ->
+    ?syntax_error(Tokens, "expected export or local before message or enum").
+
+%% --------------------------------------------
 %% package
 
 %% package_def -> package dotted_name ';'
@@ -232,6 +273,11 @@ p_import([?w("import") | Rest]) ->
         [?w("weak"), ?s(Import) | Rest2] ->
             Rest3 = skip_semicolon(Rest2),
             {{import, str_value(Import)}, Rest3};
+        [?w("option"), ?s(Import) | Rest2] ->
+            %% Edition 2024: import only for the sake of custom options.
+            %% These are not resolved, so there is no need to read the file.
+            Rest3 = skip_semicolon(Rest2),
+            {{import_option, str_value(Import)}, Rest3};
         _ ->
             ?syntax_error(Rest)
     end;
@@ -347,6 +393,13 @@ p_msg_elems(Tokens, Acc) ->
             p_msg_elems(Rest2, [MsgElem | Acc])
     end.
 
+p_msg_elem([?w(Visibility/binary), ?w(MsgOrEnum/binary), ?w(_/binary)
+            | _]=Tokens)
+  when ?is_visibility(Visibility),
+       (MsgOrEnum =:= <<"message">> orelse MsgOrEnum =:= <<"enum">>) ->
+    %% If it is not followed by a name, then it is a field, for example:
+    %% "export message = 1;", where export is the name of a type
+    p_msg_elem(p_visibility(Tokens));
 p_msg_elem(Tokens) ->
     case hd(Tokens) of
         ?w("message") ->
@@ -580,6 +633,7 @@ p_ext(Tokens) ->
 
 %% reserved_def -> reserved res_numbers
 %% reserved_def -> reserved res_names
+%% reserved_def -> reserved res_identifiers                      % editions
 %%
 %% res_numbers -> res_number ',' res_numbers
 %% res_numbers -> res_number
@@ -589,6 +643,9 @@ p_ext(Tokens) ->
 %%
 %% res_names -> string_expr ',' res_names
 %% res_names -> string_expr
+%%
+%% res_identifiers -> identifier ',' res_identifiers
+%% res_identifiers -> identifier
 %%
 p_reserved([?w("reserved") | Rest]) ->
     case hd(Rest) of
@@ -602,6 +659,10 @@ p_reserved([?w("reserved") | Rest]) ->
             {{reserved_numbers, Numbers}, Rest3};
         ?s(_) ->
             {Names, Rest2} = p_reserved_names(Rest, []),
+            Rest3 = skip_semicolon(Rest2),
+            {{reserved_names, Names}, Rest3};
+        ?w(_/binary) ->
+            {Names, Rest2} = p_reserved_identifiers(Rest, []),
             Rest3 = skip_semicolon(Rest2),
             {{reserved_names, Names}, Rest3};
         _ ->
@@ -642,6 +703,17 @@ p_reserved_names(Tokens, Acc) ->
 
 p_reserved_name(Tokens) ->
     p_str_const(Tokens, []).
+
+p_reserved_identifiers([?w(Name/binary) | Rest], Acc) ->
+    Acc1 = [atom_to_list(word_value(Name)) | Acc],
+    case Rest of
+        [?t(',') | Rest2] ->
+            p_reserved_identifiers(Rest2, Acc1);
+        _ ->
+            {lists:reverse(Acc1), Rest}
+    end;
+p_reserved_identifiers(Tokens, _Acc) ->
+    ?syntax_error(Tokens, "expected reserved names").
 
 %% --------------------------------------------
 %% extend
