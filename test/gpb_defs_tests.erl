@@ -1065,6 +1065,193 @@ groups_in_oneof_test() ->
     ] =
         do_process_sort_defs(Defs).
 
+parses_edition_test() ->
+    {ok, [{syntax,"editions"}, {edition,"2023"}]} =
+        parse_lines(["edition = \"2023\";"]),
+    {ok, [{syntax,"editions"}, {edition,"2024"}]} =
+        parse_lines(["edition = '2024';"]),
+    ?assertError({parse_error,_,{_LNum,_Module,_EMsg}},
+                 parse_lines(["edition = \"1999\";"])).
+
+editions_field_presence_test() ->
+    {ok, Defs} = parse_lines(
+                   ["edition = '2023';",
+                    "message M {",
+                    "  int32 a = 1;",
+                    "  int32 b = 2 [features.field_presence = IMPLICIT];",
+                    "  int32 c = 3 [features.field_presence = LEGACY_REQUIRED];",
+                    "  repeated string d = 4;",
+                    "  oneof o { int32 e = 5; }",
+                    "}"]),
+    [#?gpb_field{name=a, occurrence=optional, opts=[]},
+     #?gpb_field{name=b, occurrence=defaulty},
+     #?gpb_field{name=c, occurrence=required},
+     #?gpb_field{name=d, occurrence=repeated, opts=[]},
+     #gpb_oneof{fields=[#?gpb_field{name=e, occurrence=optional}]}] =
+        process_fetch_msg('M', Defs).
+
+editions_features_for_file_test() ->
+    Messages = ["message M {",
+                "  int32 a = 1;",
+                "  int32 b = 2 [features.field_presence = EXPLICIT];",
+                "  S s = 3;",
+                "  E e = 4;",
+                "  S lp = 5 [features.message_encoding = LENGTH_PREFIXED];",
+                "  map<int32,S> m = 6;",
+                "  repeated int32 r = 7;",
+                "  repeated E re = 8 [features.repeated_field_encoding=PACKED];",
+                "  repeated S rs = 9;",
+                "  oneof o { S os = 10; int32 oi = 11; }",
+                "  extensions 100 to max;",
+                "}",
+                "extend M { int32 xi = 100; S xs = 101; }",
+                "message S {}",
+                "enum E { E0 = 0; }"],
+    [begin
+         {ok, Defs} = parse_lines(["edition = '2023';", FileOpts | Messages]),
+         [#?gpb_field{name=a, occurrence=defaulty},
+          #?gpb_field{name=b, occurrence=optional},
+          %% Sub messages, extensions and oneof fields always have presence
+          #?gpb_field{name=s, type={group,'S'}, occurrence=optional},
+          #?gpb_field{name=e, type={enum,'E'}, occurrence=defaulty},
+          #?gpb_field{name=lp, type={msg,'S'}, occurrence=optional},
+          %% Maps are always length-prefixed
+          #?gpb_field{name=m, type={map,int32,{msg,'S'}}, occurrence=repeated},
+          #?gpb_field{name=r, occurrence=repeated, opts=[]},
+          #?gpb_field{name=re, occurrence=repeated, opts=[packed | _]},
+          #?gpb_field{name=rs, type={group,'S'}, occurrence=repeated},
+          #gpb_oneof{fields=[#?gpb_field{name=os, type={group,'S'},
+                                         occurrence=optional},
+                             #?gpb_field{name=oi, occurrence=optional}]},
+          #?gpb_field{name=xi, occurrence=optional},
+          #?gpb_field{name=xs, type={group,'S'}, occurrence=optional}] =
+             process_fetch_msg('M', Defs)
+     end
+     || FileOpts <- ["option features.field_presence = IMPLICIT;
+                      option features.message_encoding = DELIMITED;
+                      option features.repeated_field_encoding = EXPANDED;",
+                     %% aggregate with different kinds of separators, and
+                     %% with a language specific feature to skip over
+                     "option features = {
+                        field_presence: IMPLICIT,
+                        [pb.cpp] { field_presence: EXPLICIT };
+                        message_encoding: DELIMITED
+                        repeated_field_encoding: EXPANDED
+                      };"]].
+
+editions_repeated_fields_are_packed_by_default_test() ->
+    {ok, Defs} = parse_lines(
+                   ["edition = '2023';",
+                    "message M {",
+                    "  repeated int32 a = 1;",
+                    "  repeated E b = 2;",
+                    "  repeated string c = 3;",
+                    "  repeated M d = 4;",
+                    "  repeated int32 e = 5",
+                    "           [features = {repeated_field_encoding:EXPANDED}];",
+                    "}",
+                    "enum E { E0 = 0; }"]),
+    [#?gpb_field{name=a, opts=[packed]},
+     #?gpb_field{name=b, opts=[packed]},
+     #?gpb_field{name=c, opts=[]},
+     #?gpb_field{name=d, opts=[]},
+     #?gpb_field{name=e, opts=[{features, _}]}] =
+        process_fetch_msg('M', Defs).
+
+editions_features_apply_only_to_own_file_test() ->
+    {ok, Main} = parse_lines(["edition = '2023';",
+                              "option features.field_presence = IMPLICIT;",
+                              "message A { int32 a = 1; repeated int32 r = 2;}"]),
+    {ok, Other} = parse_lines(["edition = '2024';",
+                               "message B { int32 b = 1; }"]),
+    {ok, P2} = parse_lines(["syntax = 'proto2';",
+                            "message C { optional int32 c = 1;",
+                            "            repeated int32 r = 2; }"]),
+    Defs = do_process_several_defs([Main, Other, P2], []),
+    {_, [#?gpb_field{name=a, occurrence=defaulty},
+         #?gpb_field{name=r, opts=[packed]}]} =
+        lists:keyfind({msg,'A'}, 1, Defs),
+    {_, [#?gpb_field{name=b, occurrence=optional}]} =
+        lists:keyfind({msg,'B'}, 1, Defs),
+    {_, [#?gpb_field{name=c, occurrence=optional},
+         #?gpb_field{name=r, opts=[]}]} =
+        lists:keyfind({msg,'C'}, 1, Defs).
+
+editions_errors_test() ->
+    [begin
+         {error, [Reason]} = do_parse_verify_defs(["edition = '2023';" | Lines]),
+         verify_flat_string(gpb_defs:format_error(Reason)),
+         ?assertMatch({Expected, _}, {element(1, Reason), Lines})
+     end
+     || {Expected, Lines} <-
+            [{editions_unallowed_occurrence,
+              ["message M { optional int32 a = 1; }"]},
+             {editions_unallowed_occurrence,
+              ["message M { required int32 a = 1; }"]},
+             {editions_unallowed_occurrence,
+              ["message M { extensions 1; }",
+               "extend M { optional int32 a = 1; }"]},
+             {group_not_allowed_in_editions,
+              ["message M { repeated group G = 1 { int32 a = 1; } }"]},
+             {invalid_feature_value,
+              ["message M { int32 a = 1 [features.field_presence = X]; }"]},
+             {invalid_feature_value,
+              ["option features.message_encoding = X;"]}]].
+
+editions_visibility_test() ->
+    {ok, Defs} = parse_lines(
+                   ["edition = '2024';",
+                    "export message M {",
+                    "  local message N { int32 a = 1; }",
+                    "  export enum E { E_UNKNOWN = 0; }",
+                    "  local message = 1;", % a field of type local
+                    "  export enum = 2;",   % a field of type export
+                    "  N n = 3;",
+                    "}",
+                    "message local {}",
+                    "local enum export { EXPORT_UNKNOWN = 0; }"]),
+    [#?gpb_field{name=message, type={msg,local}},
+     #?gpb_field{name=enum, type={enum,export}},
+     #?gpb_field{name=n, type={msg,'M.N'}}] =
+        process_fetch_msg('M', Defs),
+    ?assertError({parse_error,_,_},
+                 parse_lines(["edition = '2024';",
+                              "export service S {}"])).
+
+editions_import_option_test() ->
+    {ok, Defs} = parse_lines(["edition = '2024';",
+                              "import 'a.proto';",
+                              "import option 'b.proto';"]),
+    ["a.proto"] = gpb_defs:fetch_imports(Defs),
+    [{import_option, "b.proto"}] = [X || {import_option,_}=X <- Defs].
+
+editions_reserved_identifiers_test() ->
+    {ok, Defs} = parse_lines(["edition = '2023';",
+                              "message M { reserved foo, bar; reserved 1; }",
+                              "enum E { E0 = 0; reserved baz; }"]),
+    {ok, Defs1} = post_process(Defs, []),
+    {_, ["foo", "bar"]} = lists:keyfind({reserved_names,'M'}, 1, Defs1),
+    {_, ["baz"]} = lists:keyfind({reserved_names,'E'}, 1, Defs1).
+
+editions_conversion_to_format_1_test() ->
+    {ok, Defs1} = parse_lines(["edition = '2023';",
+                               "message M { int32 a = 1; }"]),
+    {ok, PDefs1} = post_process(Defs1, []),
+    {ok, _} = gpb_defs:convert_defs_from_latest_version(PDefs1, 1),
+    %% In format 1, the msg would need to be a proto3 message to express this
+    {ok, Defs2} = parse_lines(["edition = '2023';",
+                               "option features.field_presence = IMPLICIT;",
+                               "message M { int32 a = 1; }"]),
+    {ok, PDefs2} = post_process(Defs2, []),
+    {ok, _} = gpb_defs:convert_defs_from_latest_version(PDefs2, 2),
+    {error, Reason} = gpb_defs:convert_defs_from_latest_version(PDefs2, 1),
+    verify_flat_string(gpb_defs:format_error(Reason)).
+
+process_fetch_msg(MsgName, Defs) ->
+    {ok, Defs1} = post_process(Defs, []),
+    {_, Fields} = lists:keyfind({msg,MsgName}, 1, Defs1),
+    Fields.
+
 parses_service_test() ->
     {ok,Defs} = parse_lines(["message m1 {required uint32 f1=1;}",
                              "message m2 {required uint32 f2=1;}",

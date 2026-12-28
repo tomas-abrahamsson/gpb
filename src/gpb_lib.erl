@@ -38,6 +38,7 @@
 -export([enum_names/1]).
 -export([contains_messages/1]).
 -export([contains_groups/1]).
+-export([find_group_or_msg_def/2]).
 -export([get_field_name/1, get_field_names/1]).
 -export([get_field_rnum/1]).
 -export([get_field_occurrence/1]).
@@ -208,11 +209,23 @@ contains_messages(Defs) ->
               end,
               Defs).
 
+%% Whether there are any fields that are encoded as groups. With editions,
+%% such a field can refer to a message.
 contains_groups(Defs) ->
-    lists:any(fun({{group, _}, _}) -> true;
-                 (_)               -> false
-              end,
-              Defs).
+    fold_msg_or_group_fields(
+      fun(_, _, #?gpb_field{type={group,_}}, _Acc) -> true;
+         (_, _, #?gpb_field{}, Acc)                -> Acc
+      end,
+      false,
+      Defs).
+
+%% A field of type {group,Name} refers either to a {{group,Name},Fields},
+%% or, with editions, to a {{msg,Name},Fields}.
+find_group_or_msg_def(Name, Defs) ->
+    case lists:keyfind({group,Name}, 1, Defs) of
+        {{group,Name}, _Fields}=Def -> Def;
+        false                       -> lists:keyfind({msg,Name}, 1, Defs)
+    end.
 
 get_field_names(MsgDef) ->
     [get_field_name(Field) || Field <- MsgDef].

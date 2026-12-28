@@ -421,8 +421,13 @@ mk_renamer(Renamings) ->
             #{msgs := #{Name := NewName}} = Renamings,
             NewName;
        (group, Name) ->
-            #{groups := #{Name := NewName}} = Renamings,
-            NewName;
+            case Renamings of
+                #{groups := #{Name := NewName}} ->
+                    NewName;
+                #{msgs := #{Name := NewName}} ->
+                    %% With editions, delimited fields refer to messages
+                    NewName
+            end;
        (enum, Name) ->
             #{enums := #{Name := NewName}} = Renamings,
             NewName;

@@ -1452,14 +1452,18 @@ format_nif_cc_field_packer_single(SrcVar, MsgVar, Field, Defs, CCMapping,
                                   Opts, Setter) ->
     #?gpb_field{name=FName, type=FType} = Field,
     CxxFName = 'field_name_to_c++'(FName),
+    %% With edition 2024, there are no setters taking a pointer and a size
+    MkArg = fun([Val]) -> Val;
+               ([S, N]) -> ?f("::std::string(~s, ~s)", [S, N])
+            end,
     SetFn = fun(Exprs) ->
                     case Setter of
                         set ->
                             ?f("~s->set_~s(~s);",
-                               [MsgVar, CxxFName, gpb_lib:comma_join(Exprs)]);
+                               [MsgVar, CxxFName, MkArg(Exprs)]);
                         add ->
                             ?f("~s->add_~s(~s);",
-                               [MsgVar, CxxFName, gpb_lib:comma_join(Exprs)]);
+                               [MsgVar, CxxFName, MkArg(Exprs)]);
                         {set_var, V} ->
                             case Exprs of
                                 [Val] -> ?f("~s = ~s;", [V, Val]);

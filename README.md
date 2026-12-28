@@ -328,11 +328,18 @@ Features of gpb
      - import of well-known types
      - Callback functions can be specified for automatically translating
        google.protobuf.Any messages
+   - protobuf editions (2023 and 2024):
+     - the `field_presence`, `repeated_field_encoding` and `message_encoding`
+       features, for files and for fields
+     - `import option` and symbol visibility (`export` and `local`) are parsed,
+       but visibility is not enforced
    - groups
    - JSON mapping is supported, see the json (-json) option(s)
 
    gpb reads but ignores:
-   - options other than `packed` or `default`
+   - options other than `packed` or `default`, or the features listed above.
+     This includes the feature `enum_type`: enums are always treated as open,
+     also for proto2.
    - custom options
 
    gpb does not support:

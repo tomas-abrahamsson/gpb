@@ -35,7 +35,8 @@
              | term().
 -type boolean_opt(Opt) :: Opt | {Opt, boolean()}.
 
--record(to_defs_env, {pseudo_msg_names,
+-record(to_defs_env, {syntax,
+                      pseudo_msg_names,
                       msg_options,
                       enum_options,
                       ext_origins, % extended location -> extensions
@@ -175,7 +176,9 @@ defs_to_file_descr_proto(Name, Defs, Opts) ->
     {ExtOrigins, ExtMsgs} = collect_ext_origins(Defs),
     {ReservedNums, ReservedNames} = collect_reserved_nums_names(Defs),
     ExtRanges = collect_extension_ranges(Defs),
-    ToDefsEnv = #to_defs_env{pseudo_msg_names = TypesToPseudoMsgNames,
+    Syntax = proplists:get_value(syntax, Defs1, "proto2"),
+    ToDefsEnv = #to_defs_env{syntax = Syntax,
+                             pseudo_msg_names = TypesToPseudoMsgNames,
                              msg_options = MsgOptions,
                              enum_options = EnumOptions,
                              ext_origins = ExtOrigins,
@@ -198,7 +201,13 @@ defs_to_file_descr_proto(Name, Defs, Opts) ->
        extension        = RootExts,
        options          = file_options(Defs), %% #'FileOptions'{} | undefined
        source_code_info = undefined, %% #'SourceCodeInfo'{} | undefined
-       syntax           = proplists:get_value(syntax, Defs1, "proto2")
+       syntax           = Syntax,
+       edition          = case lists:keyfind(edition, 1, Defs1) of
+                              {edition, Edition} ->
+                                  gpb_editions:edition_to_descr(Edition);
+                              false ->
+                                  undefined
+                          end
       }.
 
 compute_filename_from_package(Name, Defs) ->
@@ -477,17 +486,34 @@ field_def_to_msgtype_field(#?gpb_field{name=FName,
                                        opts=Opts}=Field,
                            _AllOneofs,
                            #to_defs_env{
+                              syntax=Syntax,
                               pseudo_msg_names=MapTypesToPseudoMsgNames},
                            Proto3Optional) ->
+    {Label, DescrType, Opts1} =
+        case {occurrence_def_to_descr_label(Occurrence),
+              type_to_descr_type(Type)} of
+            {L, T} when Syntax == "editions" ->
+                %% With editions, required, group and packed are instead
+                %% expressed as features, which are already among the options.
+                {if L == 'LABEL_REQUIRED' -> 'LABEL_OPTIONAL';
+                    true -> L
+                 end,
+                 if T == 'TYPE_GROUP' -> 'TYPE_MESSAGE';
+                    true -> T
+                 end,
+                 Opts -- [packed]};
+            {L, T} ->
+                {L, T, Opts}
+        end,
     [#'FieldDescriptorProto'{
         name          = atom_to_ustring_base(FName),
         number        = FNum,
-        label         = occurrence_def_to_descr_label(Occurrence),
-        type          = type_to_descr_type(Type),
+        label         = Label,
+        type          = DescrType,
         type_name     = type_to_descr_type_name(Type, MapTypesToPseudoMsgNames),
         default_value = field_default_value(Field),
         json_name     = proplists:get_value(json_name, Opts),
-        options       = field_options(Opts),
+        options       = field_options(Opts1),
         proto3_optional = Proto3Optional}];
 field_def_to_msgtype_field(#gpb_oneof{name=FName,
                                       fields=OFields}=Field,
@@ -720,7 +746,28 @@ set_options(Opts, FNames, Initial) ->
     Defaults = tl(tuple_to_list(Initial)),
     Positions = lists:seq(2, length(FNames) + 1),
     FDPs = lists:zip3(FNames, Defaults, Positions),
-    set_opts2(Opts, FDPs, Initial, false).
+    %% Leave options that are not specified unset instead of setting them to
+    %% their defaults, since some don't exist any longer in edition 2024.
+    Unset = [if Default == [] -> []; % repeated
+                true -> undefined
+             end
+             || Default <- Defaults],
+    Initial1 = list_to_tuple([element(1, Initial) | Unset]),
+    set_opts2(collect_features(Opts), FDPs, Initial1, false).
+
+%% Join any [{[features,Name],Value}] into one {features,#'FeatureSet'{}}
+collect_features(Opts0) ->
+    Opts = gpb_editions:expand_feature_opts(Opts0),
+    case [{Name, Value} || {[features, Name], Value} <- Opts] of
+        [] ->
+            Opts;
+        Features ->
+            FNames = record_info(fields, 'FeatureSet'),
+            case set_options(Features, FNames, #'FeatureSet'{}) of
+                undefined  -> Opts;
+                FeatureSet -> [{features, FeatureSet} | Opts]
+            end
+    end.
 
 set_opts2([Opt | Rest], FDPs, OptMsg, HasChanged) ->
     %% Normalize opts first for safety

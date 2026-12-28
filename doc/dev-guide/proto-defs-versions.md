@@ -263,3 +263,59 @@ Defs:
     %%                                 rpc opts in the table above
     ...]
 ```
+
+Editions
+--------
+
+Protobuf editions did not need any new version of the format. For a file with
+an edition, there are items for the syntax and the edition. (Files with a
+`syntax` have only the first.) If the file has any `import option`,
+there is also an item for each of these:
+
+```
+   {syntax, "editions"},
+   {edition, "2023"},
+   {import_option, "some-options.proto"},
+```
+
+The features are resolved, so it is not necessary to consider these to find
+out how a field is to be encoded. The options for the features are kept as they
+occur in the .proto file. Example: Given the following proto file:
+
+```
+  edition = "2023";
+  message Msg {
+    int32 f1 = 1;
+    int32 f2 = 2 [features.field_presence = IMPLICIT];
+    int32 f3 = 3 [features.field_presence = LEGACY_REQUIRED];
+    repeated int32 f4 = 4;
+    Sub f5 = 5;
+    Sub f6 = 6 [features.message_encoding = DELIMITED];
+  }
+  message Sub {
+  }
+```
+
+the definitions are (only the options for `f2` are shown):
+
+```
+   {{msg,'Msg'},
+    [#?gpb_field{name=f1, type=int32, occurrence=optional},
+     #?gpb_field{name=f2, type=int32, occurrence=defaulty,
+                 opts=[{[features,field_presence],'IMPLICIT'}]},
+     #?gpb_field{name=f3, type=int32, occurrence=required},
+     #?gpb_field{name=f4, type=int32, occurrence=repeated, opts=[packed]},
+     #?gpb_field{name=f5, type={msg,'Sub'}, occurrence=optional},
+     #?gpb_field{name=f6, type={group,'Sub'}, occurrence=optional}]},
+   {{msg,'Sub'}, []}
+```
+
+Some things to note:
+
+* A message can contain fields with `occurrence=defaulty` without being
+  included in `proto3_msgs`. This cannot be expressed in version 1, so
+  converting such definitions to version 1 fails.
+* A field with the type `{group,Name}` can refer to a `{{msg,Name},Fields}`
+  item. Previously, it always referred to a `{{group,Name},Fields}` item.
+  The message can also be used on its own and by fields with the
+  type `{msg,Name}`.

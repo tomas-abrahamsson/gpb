@@ -875,17 +875,30 @@ possibly_format_mfield_encoder(MsgName,
 possibly_format_mfield_encoder(MsgName,
                                #?gpb_field{type={group,GroupName},
                                            fnum=FNum}=FieldDef,
-                               _AnRes) ->
+                               #anres{known_msg_size=MsgSizes}) ->
     FnName = mk_field_encode_fn_name(MsgName, FieldDef),
     EndTagBytes = key_to_binary_fields(FNum, group_end),
-    gpb_codegen:format_fn(
-      FnName,
-      fun(Msg, Bin, TrUserData) ->
-              GroupBin = '<encode-msg>'(Msg, <<>>, TrUserData),
-              <<Bin/binary, GroupBin/binary, 'EndTagBytes'>>
-      end,
-      [replace_term('<encode-msg>', gpb_lib:mk_fn(encode_msg_, GroupName)),
-       splice_trees('EndTagBytes', EndTagBytes)]);
+    case MsgSizes of
+        #{GroupName := 0} ->
+            %% With editions, it can be a message, and if it is empty, there
+            %% will not be any encode_msg_<MsgName>/3, so don't call it.
+            gpb_codegen:format_fn(
+              FnName,
+              fun(_Msg, Bin, _TrUserData) ->
+                      <<Bin/binary, 'EndTagBytes'>>
+              end,
+              [splice_trees('EndTagBytes', EndTagBytes)]);
+        #{} ->
+            gpb_codegen:format_fn(
+              FnName,
+              fun(Msg, Bin, TrUserData) ->
+                      GroupBin = '<encode-msg>'(Msg, <<>>, TrUserData),
+                      <<Bin/binary, GroupBin/binary, 'EndTagBytes'>>
+              end,
+              [replace_term('<encode-msg>',
+                            gpb_lib:mk_fn(encode_msg_, GroupName)),
+               splice_trees('EndTagBytes', EndTagBytes)])
+    end;
 possibly_format_mfield_encoder(_MsgName, _FieldDef, _Defs) ->
     [].
 

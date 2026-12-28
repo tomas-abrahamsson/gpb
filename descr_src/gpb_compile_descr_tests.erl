@@ -561,6 +561,45 @@ reserved_test() ->
                reserved_name=["foo", "bar", "zzz"]}]} = MainDescr,
     ok.
 
+editions_test() ->
+    ProtosAsTxts =
+        [{"main.proto",
+          ["edition = '2024';
+            option features = {field_presence: IMPLICIT,
+                               message_encoding: DELIMITED};
+            message M {
+              int32 a = 1;
+              int32 b = 2 [features.field_presence = LEGACY_REQUIRED];
+              M c = 3;
+              repeated int32 d = 4;
+            }
+            enum E { option features.enum_type = CLOSED; E0 = 0; }"]}],
+    {_FileDescriptorSet, [{_main1, MainDescr}]} =
+        compile_descriptors(ProtosAsTxts, []),
+    #'FileDescriptorProto'{
+       syntax = "editions",
+       edition = 1001,
+       options = #'FileOptions'{
+                    features = #'FeatureSet'{field_presence='IMPLICIT',
+                                             message_encoding='DELIMITED'}},
+       message_type =
+           [#'DescriptorProto'{
+               field = [#'FieldDescriptorProto'{name="a", options=undefined},
+                        #'FieldDescriptorProto'{
+                           name="b", label='LABEL_OPTIONAL',
+                           options=#'FieldOptions'{features=BFeatures}},
+                        #'FieldDescriptorProto'{
+                           name="c", type='TYPE_MESSAGE', options=undefined},
+                        #'FieldDescriptorProto'{
+                           name="d", options=undefined}]}],
+       enum_type =
+           [#'EnumDescriptorProto'{
+               options=#'EnumOptions'{features=EFeatures}}]} = MainDescr,
+    #'FeatureSet'{field_presence='LEGACY_REQUIRED',
+                  message_encoding=undefined} = BFeatures,
+    #'FeatureSet'{enum_type='CLOSED'} = EFeatures,
+    ok.
+
 %% --helpers----------
 
 compile_descriptors(IoLists, GpbCompileOpts) ->

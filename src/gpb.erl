@@ -554,10 +554,13 @@ decode_type(FieldType, Bin, MsgDefs) ->
 
 decode_group(#?gpb_field{type={group,Name}, fnum=FieldNum}, Bin, MsgDefs) ->
     {GroupBin, Rest} = read_group(Bin, FieldNum),
-    Key    = {group,Name},
-    Msg    = new_initial_msg(Key, MsgDefs),
-    MsgDef = keyfetch(Key, MsgDefs),
+    {Key, MsgDef} = fetch_group_or_msg_def(Name, MsgDefs),
+    Msg = new_initial_msg(Key, MsgDefs),
     {decode_field(GroupBin, MsgDef, MsgDefs, Msg), Rest}.
+
+%% With editions, a group field can refer to a message
+fetch_group_or_msg_def(Name, MsgDefs) ->
+    {_Key, _MsgDef} = gpb_lib:find_group_or_msg_def(Name, MsgDefs).
 
 read_group(Bin, FieldNum) ->
     {NumBytes, EndTagLen} = read_gr_b(Bin, 0, 0, 0, 0, 0, FieldNum),
@@ -736,18 +739,15 @@ merge_msgs(PrevMsg, NewMsg, MsgDefs) ->
 
 merge_msgs2(PrevMsg, NewMsg, MsgDefs)
   when element(1,PrevMsg) == element(1,NewMsg) ->
-    MsgName = element(1,PrevMsg),
-    Key = {msg, MsgName},
-    IsProto3Msg = is_msg_proto3(MsgName, MsgDefs),
-    merge_m_g_aux(PrevMsg, NewMsg, Key, IsProto3Msg, MsgDefs).
+    MsgDef = keyfetch({msg, element(1,PrevMsg)}, MsgDefs),
+    merge_m_g_aux(PrevMsg, NewMsg, MsgDef, MsgDefs).
 
 merge_groups(PrevGroup, NewGroup, MsgDefs)
   when element(1,PrevGroup) == element(1,NewGroup) ->
-    Key = {group,element(1,PrevGroup)},
-    merge_m_g_aux(PrevGroup, NewGroup, Key, false, MsgDefs).
+    {_Key, MsgDef} = fetch_group_or_msg_def(element(1,PrevGroup), MsgDefs),
+    merge_m_g_aux(PrevGroup, NewGroup, MsgDef, MsgDefs).
 
-merge_m_g_aux(PrevMsg, NewMsg, Key, IsProto3Msg, MsgDefs) ->
-    MsgDef = keyfetch(Key, MsgDefs),
+merge_m_g_aux(PrevMsg, NewMsg, MsgDef, MsgDefs) ->
     lists:foldl(
       fun(#?gpb_field{rnum=RNum, occurrence=repeated, type=Type}, AccRecord) ->
               case Type of
@@ -789,8 +789,7 @@ merge_m_g_aux(PrevMsg, NewMsg, Key, IsProto3Msg, MsgDefs) ->
                       setelement(RNum, AccRecord, MergedSubGroup)
               end;
          (#?gpb_field{rnum=RNum, type=Type, occurrence=Occ}, AccRecord)
-            when IsProto3Msg,
-                 Occ =:= defaulty ->
+            when Occ =:= defaulty ->
               TypeDefault = proto3_type_default(Type, MsgDefs),
               case element(RNum, NewMsg) of
                   undefined   -> AccRecord;
@@ -861,7 +860,7 @@ encode_msg2(Msg, MsgDefs) ->
 
 encode_group(Msg, MsgDefs) ->
     GroupName = element(1, Msg),
-    MsgDef = keyfetch({group, GroupName}, MsgDefs),
+    {_Key, MsgDef} = fetch_group_or_msg_def(GroupName, MsgDefs),
     encode_2(MsgDef, Msg, MsgDefs).
 
 encode_2([#?gpb_field{}=Field | Rest], Msg, MsgDefs) ->
@@ -1252,8 +1251,7 @@ verify_msg2(V, MsgName, _MsgDefs, Path) ->
 
 verify_group(Msg, GName, MsgDefs, Path) when is_tuple(Msg),
                                              element(1, Msg) == GName ->
-    Key = {group, GName},
-    {value, {Key, Fields}} = lists:keysearch(Key, 1, MsgDefs),
+    {_Key, Fields} = fetch_group_or_msg_def(GName, MsgDefs),
     if tuple_size(Msg) == length(Fields) + 1 ->
             Path2 = if Path == [top_level] -> [GName];
                        true                -> Path
@@ -1687,6 +1685,9 @@ proto3_type_default(Type, MsgDefs) ->
 msg_to_map(Msg, Defs, MapOpts) when is_atom(element(1, Msg)) ->
     MsgName = element(1, Msg),
     Fields = keyfetch({msg, MsgName}, Defs),
+    msg_to_map_aux(Msg, Fields, Defs, MapOpts).
+
+msg_to_map_aux(Msg, Fields, Defs, MapOpts) ->
     Values = tl(tuple_to_list(Msg)),
     fields_to_map(Fields, Values, maps:new(), Defs, MapOpts).
 
@@ -1754,6 +1755,9 @@ fields_to_map([], [], Acc, _Defs, _Opts) ->
 
 v_to_map(V, {msg, _MsgName}, Defs, Opts) ->
     msg_to_map(V, Defs, Opts);
+v_to_map(V, {group, GroupName}, Defs, Opts) ->
+    {_Key, Fields} = fetch_group_or_msg_def(GroupName, Defs),
+    msg_to_map_aux(V, Fields, Defs, Opts);
 v_to_map(V, _Type, _Defs, _Opts) ->
     V.
 
@@ -1764,6 +1768,9 @@ v_to_map(V, _Type, _Defs, _Opts) ->
 -spec msg_from_map(map(), atom(), gpb_defs:defs(), map_opts()) -> tuple().
 msg_from_map(Map, MsgName, Defs, Opts) ->
     Fields = keyfetch({msg, MsgName}, Defs),
+    msg_from_map_aux(Map, MsgName, Fields, Defs, Opts).
+
+msg_from_map_aux(Map, MsgName, Fields, Defs, Opts) ->
     Values = fields_from_map(Fields, Map, [], Defs, Opts),
     list_to_tuple([MsgName | Values]).
 
@@ -1863,6 +1870,9 @@ v_tupled_oneof_from_map(#gpb_oneof{name=FName, fields=OFields},
 
 v_from_map(V, {msg,SubMsgName}, Defs, Opts) ->
     msg_from_map(V, SubMsgName, Defs, Opts);
+v_from_map(V, {group,GroupName}, Defs, Opts) ->
+    {_Key, Fields} = fetch_group_or_msg_def(GroupName, Defs),
+    msg_from_map_aux(V, GroupName, Fields, Defs, Opts);
 v_from_map(V, _Type, _Defs, _Opts) ->
     V.
 
